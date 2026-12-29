@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <meta name="robots" content="noindex, nofollow">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <?!= include_('Styles') ?>
+</head>
+<body>
+  <!-- This page holds no passenger data. App.html loads it after the server has checked the Google account. -->
+  <div id="boot" class="boot" role="status">
+    <div class="boot-bar" aria-hidden="true"><i></i></div>
+    <p>Loading the flight desk</p>
+  </div>
+  <div id="app" class="app" hidden></div>
+  <div id="layer"></div>
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+  <?!= include_('Assets') ?>
+  <?!= include_('I18n') ?>
+  <?!= include_('App') ?>
+  <?!= include_('Screens') ?>
+  <?!= include_('Dialogs') ?>
+  <?!= include_('Reports') ?>
+  <?!= include_('Start') ?>
+</body>
+</html>

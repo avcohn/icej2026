@@ -1,0 +1,718 @@
+<script>
+'use strict';
+/**
+ * Screens.html - the map and every screen. A screen is a function in V that returns HTML; draw() in Start.html shows it.
+ */
+/* ================= 4. Map ================= */
+/* Equal Earth projection centred on 35 E, so every route runs towards Tel Aviv without crossing the edge. */
+var TLV = [34.89, 32.01];
+function project(lon, lat) {
+  var A = [1.340264, -0.081106, 0.000893, 0.003796], M = Math.sqrt(3) / 2, K = 1000 / 5.4132599673921496;
+  var l = ((lon - 35 + 540) % 360 - 180) * Math.PI / 180, a = Math.asin(M * Math.sin(lat * Math.PI / 180)), b = a * a, c = b * b * b;
+  return [500 + K * l * Math.cos(a) / (M * (A[0] + 3 * A[1] * b + c * (7 * A[2] + 9 * A[3] * b))), 243 - K * a * (A[0] + A[1] * b + c * (A[2] + A[3] * b))];
+}
+/** Where the sun stands right now, and from it the night side and the sunset line. */
+function sunPaths(now) {
+  var d = (now - Date.UTC(2000, 0, 1, 12)) / 86400000, r = Math.PI / 180, g = (357.529 + 0.98560028 * d) * r, q = 280.459 + 0.98564736 * d;
+  var L = (q + 1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g)) * r, e = 23.439 * r, dec = Math.asin(Math.sin(e) * Math.sin(L)), ra = Math.atan2(Math.cos(e) * Math.sin(L), Math.cos(L)) / r;
+  var sun = ((ra - (280.46062 + 360.98564737 * d)) % 360 + 540) % 360 - 180; // longitude under the sun
+  var line = [], west = [], lon;
+  for (lon = -145; lon <= 215; lon += 3) {
+    var rel = (((lon - sun) % 360) + 540) % 360 - 180, lat = Math.atan(-Math.cos(rel * r) / Math.tan(dec)) / r, p = project(lon === 215 ? 214.99 : lon === -145 ? -144.99 : lon, lat);
+    line.push([p[0], p[1], rel > 0]); west.push(p);
+  }
+  var pole = dec < 0 ? 90 : -90, edge = [], y;
+  for (y = 0; y <= 1.001; y += .05) edge.push([y, 0]);
+  var end = Math.asin(1), i, latE = Math.atan(-Math.cos((((215 - sun) % 360 + 540) % 360 - 180) * r) / Math.tan(dec)) / r, latW = Math.atan(-Math.cos((((-145 - sun) % 360 + 540) % 360 - 180) * r) / Math.tan(dec)) / r, right = [], left = [];
+  for (i = 0; i <= 20; i++) { right.push(project(214.99, latE + (pole - latE) * i / 20)); left.push(project(-144.99, pole + (latW - pole) * i / 20)); }
+  var str = function (pts) { return pts.map(function (p) { return p[0].toFixed(1) + ' ' + p[1].toFixed(1); }).join('L'); };
+  var dusk = [], run = [];
+  line.forEach(function (p) { if (p[2]) run.push(p); else if (run.length) { dusk.push(run); run = []; } });
+  if (run.length) dusk.push(run);
+  return { night: 'M' + str(west.concat(right, left)) + 'Z', dusk: dusk.map(function (x) { return 'M' + str(x); }).join('') };
+}
+
+var MAP_Y = 8, MAP_H = 408; // the part of the world where people live: 72 N to 50 S
+function worldMap(say, only) {
+  var list = Object.keys(X.dest).map(function (k) { return X.dest[k]; }).filter(function (d) { return d.code && place(d.code) && (!only || only === d.region); }).sort(function (a, b) { return b.st.n - a.st.n; });
+  var off = Object.keys(X.dest).map(function (k) { return X.dest[k]; }).filter(function (d) { return !(d.code && place(d.code)) && (!only || only === d.region); }).reduce(function (n, d) { return n + d.st.n; }, 0);
+  var home = project(TLV[0], TLV[1]), sun = sunPaths(Date.now());
+  var pts = list.map(function (d) { var a = place(d.code), p = project(a[3], a[2]); return { d: d, x: p[0], y: p[1], r: 2.6 + Math.sqrt(d.st.n) * 1.15 }; });
+  var tz = new Intl.DateTimeFormat(locale(), { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jerusalem' }).format(new Date());
+  return h`<section class="map ${say ? 'with-say' : ''}" aria-label="${t('Departure airports on the world map')}">
+    ${say || ''}<div class="stage"><svg class="world" viewBox="0 ${MAP_Y} 1000 ${MAP_H}" preserveAspectRatio="xMidYMid meet">
+      <defs>
+        <linearGradient id="mSea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0C4F78"/><stop offset=".55" stop-color="#11718A"/><stop offset="1" stop-color="#0C4F78"/></linearGradient>
+        <linearGradient id="mLand" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4DB48F"/><stop offset="1" stop-color="#2C9A7D"/></linearGradient>
+        <linearGradient id="mDusk" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="486"><stop offset="0" stop-color="#E4577E"/><stop offset=".45" stop-color="#FF8F5C"/><stop offset="1" stop-color="#FFC46B"/></linearGradient>
+        <filter id="mGlow" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="9"/></filter>
+        <clipPath id="mClip"><path d="${ASSETS.sphere}"/></clipPath>
+      </defs>
+      <g class="pan"><g clip-path="url(#mClip)">
+        <path class="sea" d="${ASSETS.sphere}"/><path class="land" d="${ASSETS.land}"/>
+        <path class="night" d="${sun.night}"/>
+        <path class="dusk" d="${sun.dusk}" stroke="url(#mDusk)" stroke-width="26" stroke-opacity=".55" filter="url(#mGlow)"/>
+        <path class="dusk" d="${sun.dusk}" stroke="url(#mDusk)" stroke-width="3" stroke-opacity=".7"/>
+      </g>
+      ${pts.map(function (p) { var mx = (p.x + home[0]) / 2, my = (p.y + home[1]) / 2 - Math.min(70, Math.abs(p.x - home[0]) * .16); return h`<path class="arc" data-arc="${p.d.key}" d="M${p.x.toFixed(1)} ${p.y.toFixed(1)}Q${mx.toFixed(1)} ${my.toFixed(1)} ${home[0].toFixed(1)} ${home[1].toFixed(1)}"/>`; })}
+      <g class="tlv" data-x="${home[0]}" data-y="${home[1]}" transform="translate(${home[0]} ${home[1]})"><circle r="4.2"/><text x="0" y="-9" text-anchor="middle" font-size="10">TLV</text></g>
+      ${pts.map(function (p) { return h`<g class="pt ${p.d.st.n && p.d.st.done === p.d.st.n ? 'done' : S.ref.airports[p.d.code] ? '' : 'flag'}" data-act="dest" data-id="${p.d.key}" data-x="${p.x}" data-y="${p.y}" data-r="${p.r}" tabindex="0" role="button" aria-label="${p.d.code}, ${paxCount(p.d.st.n)}" transform="translate(${p.x.toFixed(1)} ${p.y.toFixed(1)})"><circle class="halo" r="${(p.r + 4).toFixed(1)}"/><circle class="core" r="${p.r.toFixed(1)}"/><text font-size="9.5">${p.d.code}</text></g>`; })}
+      </g>
+    </svg>
+    <div class="map-ctl no-print"><button type="button" data-act="zoom" data-k="1.6" aria-label="${t('Zoom in')}">${icon('plus')}</button><button type="button" data-act="zoom" data-k="0.625" aria-label="${t('Zoom out')}">${icon('minus')}</button></div><div class="map-tip" hidden></div></div>
+    <div class="map-key"><span><i></i>${t('Passengers by departure airport')}</span><span><i class="line"></i>${t('Sunset right now')}</span><span>${t('Tel Aviv')} ${ltr(tz)}</span>${off ? h`<span>${t('{n} not on the map: airport not allocated', { n: off })}</span>` : ''}</div>
+  </section>`;
+}
+
+/** Zoom, drag, tooltips and labels that never sit on top of each other. */
+function mountMap() {
+  var box = $('.map .stage'); if (!box) return;
+  var svg = $('svg.world', box), pan = $('.pan', svg), tip = $('.map-tip', box), V = S.map, moved = false, from = null;
+  function place_() {
+    V.k = Math.max(1, Math.min(9, V.k));
+    V.x = Math.min(0, Math.max(1000 * (1 - V.k), V.x)); V.y = Math.min(MAP_Y * (1 - V.k), Math.max((MAP_Y + MAP_H) * (1 - V.k), V.y));
+    pan.setAttribute('transform', 'translate(' + V.x.toFixed(1) + ' ' + V.y.toFixed(1) + ') scale(' + V.k.toFixed(3) + ')');
+    var s = 1 / Math.pow(V.k, .78), used = [], fit = svg.getBoundingClientRect(), px = Math.min(fit.width / 1000, fit.height / MAP_H), text = Math.max(1, 11.5 / (9.5 * px));
+    var home = $('.tlv', svg); home.setAttribute('transform', 'translate(' + home.dataset.x + ' ' + home.dataset.y + ') scale(' + (s * text).toFixed(3) + ')');
+    var hw = 13 * s * text; used.push([+home.dataset.x - hw, +home.dataset.y - 19 * s * text, +home.dataset.x + hw, +home.dataset.y + 5 * s * text]);
+    var pts = $$('.pt', svg);
+    pts.forEach(function (g) { var r = g.dataset.r * s; used.push([g.dataset.x - r, g.dataset.y - r, +g.dataset.x + r, +g.dataset.y + r]); });
+    pts.forEach(function (g, i) {
+      var x = +g.dataset.x, y = +g.dataset.y, r = +g.dataset.r, w = 21 * text, hgt = 10 * text, el = $('text', g), me = i + 1;
+      g.setAttribute('transform', 'translate(' + x + ' ' + y + ') scale(' + s.toFixed(3) + ')');
+      var spots = [[r + 3, 3.4 * text, 'start'], [-r - 3, 3.4 * text, 'end'], [0, -r - 4, 'middle'], [0, r + hgt, 'middle']];
+      var ok = spots.filter(function (p) {
+        var left = p[2] === 'start' ? p[0] : p[2] === 'end' ? p[0] - w : -w / 2, b = [x + left * s, y + (p[1] - hgt * .85) * s, x + (left + w) * s, y + (p[1] + 1) * s];
+        if (used.some(function (u, j) { return j !== me && u[0] < b[2] && u[2] > b[0] && u[1] < b[3] && u[3] > b[1]; })) return false;
+        p.box = b; return true;
+      })[0];
+      if (!ok) { el.setAttribute('display', 'none'); return; }
+      used.push(ok.box); el.removeAttribute('display'); el.setAttribute('font-size', (9.5 * text).toFixed(1)); el.setAttribute('x', ok[0]); el.setAttribute('y', ok[1]); el.setAttribute('text-anchor', ok[2]);
+    });
+  }
+  S.mapPlace = place_; place_();
+  function show(g) {
+    var d = X.dest[g.dataset.id]; if (!d) return;
+    tip.innerHTML = h`<b>${ltr(d.code)}</b> ${city(d.code)}, ${country(d.country)}<br>${paxCount(d.st.n)}, ${groupCount(d.groups.length)}<br><span class="muted">${t('Handled') + ' ' + d.st.handled + ', ' + t('Ticketed') + ' ' + d.st.done}</span>`.s;
+    tip.hidden = false; var b = box.getBoundingClientRect(), p = g.getBoundingClientRect(), w = tip.offsetWidth;
+    tip.style.left = Math.max(8, Math.min(b.width - w - 8, p.left - b.left + p.width / 2 - w / 2)) + 'px'; tip.style.top = (p.top - b.top - tip.offsetHeight - 6 < 4 ? p.bottom - b.top + 6 : p.top - b.top - tip.offsetHeight - 6) + 'px';
+    $$('.arc', svg).forEach(function (a) { a.classList.toggle('on', a.dataset.arc === g.dataset.id); });
+  }
+  function hide() { tip.hidden = true; $$('.arc.on', svg).forEach(function (a) { a.classList.remove('on'); }); }
+  svg.addEventListener('pointerover', function (e) { var g = e.target.closest('.pt'); if (g) show(g); }); svg.addEventListener('pointerout', function (e) { if (e.target.closest('.pt')) hide(); });
+  svg.addEventListener('focusin', function (e) { var g = e.target.closest('.pt'); if (g) show(g); }); svg.addEventListener('focusout', hide);
+  svg.addEventListener('pointerdown', function (e) { from = [e.clientX, e.clientY, V.x, V.y]; moved = false; });
+  svg.addEventListener('pointermove', function (e) {
+    if (!from || !e.buttons) { from = null; return; }
+    var f = 1000 / Math.min(svg.clientWidth, svg.clientHeight * 1000 / MAP_H), dx = e.clientX - from[0], dy = e.clientY - from[1];
+    if (!moved && Math.abs(dx) + Math.abs(dy) < 5) return;
+    moved = true; svg.classList.add('drag'); V.x = from[2] + dx * f; V.y = from[3] + dy * f; place_();
+  });
+  var stop = function () { from = null; svg.classList.remove('drag'); }; svg.addEventListener('pointerup', stop); svg.addEventListener('pointerleave', stop);
+  svg.addEventListener('click', function (e) { if (moved) { e.stopPropagation(); e.preventDefault(); moved = false; } }, true);
+}
+
+/* ================= 5. Screens ================= */
+var NAV = [['destinations', 'Destinations', 'globe'], ['mywork', 'My work', 'list-todo'], ['calendar', 'Calendar', 'calendar-days'], ['passengers', 'Passengers', 'users'], ['amadeus', 'Amadeus', 'terminal']];
+var NAV_MORE = [['dashboard', 'Overview', 'layout-dashboard'], ['groups', 'All travel groups', 'luggage'], ['kanban', 'Board', 'square-kanban'], ['bookings', 'Bookings and PNRs', 'ticket'], ['quality', 'Data quality', 'shield-alert'], ['reports', 'Reports', 'file-spreadsheet'], ['log', 'Activity log', 'activity'], ['settings', 'Settings', 'settings']];
+var V = {};
+
+function pageHead(title, text, actions) { return h`<div class="head"><div><h1>${title}</h1>${text ? h`<p>${text}</p>` : ''}</div>${actions ? h`<div class="row no-print">${actions}</div>` : ''}</div>`; }
+function back(to, label) { return h`<button type="button" class="btn quiet s no-print" style="justify-self:start" data-act="nav" data-to="${to}">${icon('chevron-left', 'flip')}${label}</button>`; }
+function gone() { return h`<div class="panel empty">${icon('search')}<p>${t('This record is no longer here. It may have been merged or closed.')}</p><button type="button" class="btn" data-act="nav" data-to="destinations">${t('Destinations')}</button></div>`; }
+
+/* ---------- the travel group card: the whole daily job in one place ---------- */
+function btn(act, id, label, ic, cls, extra) { return h`<button type="button" class="btn ${cls || 's'}" data-act="${act}" data-id="${id}" ${extra ? new Safe(extra) : ''}>${ic ? icon(ic) : ''}${label}</button>`; }
+
+/** The step that comes next, so that one button on every card stands out. */
+function nextStep(g) {
+  var st = X.st[g.id];
+  if (ownership(g) !== 'MINE') return 'take';
+  if (st.airport) return 'airports'; if (st.dates) return 'dates';
+  if (g.handling === 'ASSIGNED') return 'start';
+  if (g.ticketing === 'NOT_BOOKED' || g.ticketing === 'PARTIALLY_BOOKED') return 'pnr';
+  if (['BOOKED', 'AWAITING_TICKETING', 'PARTIALLY_TICKETED'].indexOf(g.ticketing) >= 0) return 'tickets';
+  return g.handling === 'HANDLED' ? '' : 'done';
+}
+function cardActions(g) {
+  var st = X.st[g.id], own = ownership(g), next = nextStep(g), id = g.id, c = function (k) { return 's ' + (next === k ? 'main' : ''); }, others = X.agents.filter(function (a) { return a.active && a.id !== S.me.id; });
+  var fill = [st.airport ? btn('airports', id, t('Allocate airports'), 'map-pin', c('airports')) : '', st.dates ? btn('dates', id, t('Enter travel dates'), 'calendar-days', c('dates')) : ''];
+  var nm = btn('nmGroup', id, t('Copy NM1 commands'), 'copy'), note = btn('note', id, t('Add note'), 'message-square');
+  if (own === 'FREE') return h`${btn('mine', id, t('Assign to me'), 'hand', 's main')}${others.map(function (a) { return btn('give', id, t('Assign to {name}', { name: first(a.name) }), 'user-check', 's', 'data-agent="' + esc(a.id) + '"'); })}${fill}${nm}${note}`;
+  if (own === 'OTHER') return h`${g.transferBy === S.me.id ? h`<span class="tag">${icon('clock')}${t('You asked for this group')}</span>${btn('noTransfer', id, t('Withdraw'), '', 's quiet')}` : btn('askTransfer', id, t('Request transfer'), 'arrow-left-right')}${nm}${note}${isAdmin() ? btn('stepIn', id, t('Take over as administrator'), 'shield-check', 's quiet') : ''}`;
+  return h`${fill}${g.handling === 'ASSIGNED' && !waits(g) ? btn('start', id, t('Start handling'), 'play', c('start')) : ''}${waits(g) ? '' : btn('addPnr', id, t('Add PNR'), 'plus', c('pnr'))}${nm}${waits(g) ? '' : btn('tickets', id, t('Enter ticket numbers'), 'ticket-check', c('tickets'))}
+    ${g.handling !== 'HANDLED' && !waits(g) ? btn('finish', id, t('Mark handling completed'), 'check', c('done')) : ''}${note}`;
+}
+function short(text, n) { text = String(text).replace(/\s+/g, ' '); return text.length > n ? text.slice(0, n - 1).trim() + '…' : text; }
+function where(code, land) { var c = city(code); return c === land ? country(land) : c + ', ' + country(land); }
+function cardFacts(g) {
+  var iss = X.issuesOf[g.id] || [], pax = X.byGroup[g.id] || [], req = requestsOf(g), p = pnrs(g.id), dl = deadline(g.id), types = {}, vis = count(pax, function (x) { return x.visa === 'Y' && x.visaStatus !== 'APPROVED'; }), gone_ = count(pax, function (x) { return x.sourceState === 'REMOVED'; });
+  iss.concat(pax.reduce(function (l, x) { return l.concat(X.issuesOf[x.id] || []); }, [])).forEach(function (i) { if (['MISSING_DATES', 'MISSING_AIRPORT', 'MISSING_OUTBOUND', 'MISSING_RETURN'].indexOf(i.type) < 0) types[i.type] = (types[i.type] || 0) + 1; });
+  var list = ISSUE_ORDER.filter(function (x) { return types[x]; });
+  return h`<div class="gc-facts">
+    <div class="f"><small>${t('PNR')}</small>${p.length ? h`<b class="ltr">${p.join('  ')}</b>` : h`<span class="muted">${t('none yet')}</span>`}${dl ? h` ${dueTag(dl, t('Ticket by'))}` : ''}</div>
+    <div class="f grow"><small>${t('Requests')}</small>${req.length ? h`<span>${req.slice(0, 3).map(function (r, i) { return h`${i ? h`<span class="muted">, </span>` : ''}<span title="${r.text}">${short(r.text, 90)}${r.n > 1 ? h` <b class="ltr">×${r.n}</b>` : ''}</span>`; })}${req.length > 3 ? h` <span class="muted">${t('and {n} more', { n: req.length - 3 })}</span>` : ''}</span>` : h`<span class="muted">${t('none')}</span>`}</div>
+    <div class="f"><small>${t('Open points')}</small><span class="row tight">${vis ? h`<span class="tag warn">${icon('badge-alert')}${t('Visa')} ${vis}</span>` : ''}${gone_ ? h`<span class="tag bad">${icon('triangle-alert')}${t('Not in the latest file')} ${gone_}</span>` : ''}${list.slice(0, 4).map(function (x) { return h`<button type="button" class="tag ${ISSUE_SEVERE[x] ? 'bad' : ''}" data-act="${x === 'UNVERIFIED_NAME' ? 'names' : 'groupIssues'}" data-id="${g.id}">${t(ISSUE_TEXT[x][0])} ${types[x]}</button>`; })}${list.length || vis || gone_ ? '' : h`<span class="muted">${t('none')}</span>`}</span></div></div>`;
+}
+/** opt.fixed: the card is the header of the full group screen and does not fold. */
+function groupCard(g, opt) {
+  opt = opt || {};
+  var st = X.st[g.id], pax = X.byGroup[g.id] || [], own = ownership(g), open = !opt.fixed && !!S.open[g.id], owner = one('Agents', g.agentId), wants = g.transferBy && one('Agents', g.transferBy);
+  return h`<article class="gc own-${own} ${waits(g) ? 'waits' : ''} ${open ? 'open' : ''}" id="gc-${g.id}" data-group="${g.id}">
+    <div class="gc-top">
+      ${opt.fixed ? '' : h`<button type="button" class="btn quiet icon s gc-x" data-act="toggle" data-id="${g.id}" aria-expanded="${open ? 'true' : 'false'}" aria-label="${open ? t('Close') : t('Open')}: ${groupName(g)}">${icon('chevron-down')}</button>`}
+      <button type="button" class="gc-code" data-act="${opt.fixed ? 'dest' : 'toggle'}" data-id="${opt.fixed ? destKey(g) : g.id}"><b class="ltr">${g.airport || '?'}</b><span>${g.airport ? city(g.airport) : country(g.country)}</span></button>
+      <div class="gc-when">${datesRow(g)}<span class="soft">${paxCount(st.n)}${g.airport ? h`, ${uniq(pax.map(function (p) { return country(p.country); })).join(', ')}` : ''}${g.label ? ', ' + g.label : ''}</span></div>
+      <div class="gc-st">${g.outboundDate || !waits(g) ? '' : ''}${handPick(g, opt.fixed ? 'hdf' : 'hd')}${tickTag(g.ticketing, st)}${g.priority === 'URGENT' || g.priority === 'HIGH' ? h`<span class="tag ${g.priority === 'URGENT' ? 'bad' : 'warn'}">${icon('flag')}${t(PRIORITY_TEXT[g.priority])}</span>` : ''}</div>
+      <div class="gc-own">${own === 'OTHER' ? h`<span class="lockline">${icon('lock')}${agentTag(g.agentId)}</span>` : own === 'FREE' && owner ? h`<span class="lockline">${agentTag(g.agentId)} <span class="muted small">${t('no longer active')}</span></span>` : agentTag(g.agentId)}</div>
+    </div>
+    ${wants && own === 'MINE' ? h`<div class="note blue">${icon('arrow-left-right')}<div class="grow"><b>${t('{name} asks you for this group.', { name: wants.name })}</b> ${g.transferNote}</div><span class="row">${btn('yesTransfer', g.id, t('Hand it over'), '', 's main')}${btn('noTransfer', g.id, t('Keep it'), '', 's')}</span></div>` : ''}
+    ${cardFacts(g)}
+    <div class="gc-act no-print">${cardActions(g)}</div>
+    ${open ? cardBody(g, pax) : ''}</article>`;
+}
+function cardBody(g, pax) {
+  var bks = bookingsOf(g.id).filter(live), notes = S.log.filter(function (l) { return l.groupId === g.id && l.action === 'COMMENT'; }).slice(-3).reverse(), tasks = (X.tasksOf[g.id] || []).filter(function (x) { return x.type === 'MANUAL'; });
+  return h`<div class="gc-body">
+    ${paxTable(g, pax)}
+    ${bks.length ? h`<ul class="pnrs">${bks.map(function (b) { var on = onBooking(b); return h`<li><b class="ltr">${b.pnr}</b>${bookingTag(b)}<span class="soft">${paxCount(on.length)}</span>${(X.seg[b.id] || []).map(function (s) { return h`<span class="ltr small">${s.airline}${s.flightNo} ${s.from}-${s.to} ${fmtDay(s.depDate)} ${s.depTime}</span>`; })}<span class="end row no-print">${toTicket(b) ? dueTag(b.ticketingDeadline, t('Ticket by')) : ''}${ownership(g) === 'MINE' ? h`${btn('fares', b.id, t('Fares and requests'), '', 's')}${btn('bookingEdit', b.id, t('Edit'), 'pencil', 's')}` : ''}</span></li>`; })}</ul>` : ''}
+    <div class="gc-foot">${notes.length ? h`<div class="grow">${logList(notes)}</div>` : ''}${tasks.length ? h`<ul class="grow">${tasks.map(taskRow)}</ul>` : ''}
+      <span class="row no-print">${ownership(g) === 'MINE' ? h`${btn('assign', g.id, t('Transfer'), 'arrow-left-right', 's quiet')}${btn('release', g.id, t('Release'), 'undo-2', 's quiet')}` : ''}${btn('taskNew', g.id, t('Add a task'), 'list-todo', 's quiet')}${btn('group', g.id, t('Full group screen'), 'maximize', 's quiet')}</span></div></div>`;
+}
+/** Passengers of one group. Ticking rows opens the actions for several passengers at once. */
+function paxTable(g, pax) {
+  var key = 'g' + g.id, sel = (S.sel[key] || []).filter(function (id) { return pax.some(function (p) { return p.id === id; }); }), can = ownership(g) !== 'OTHER', ids = sel.join(',');
+  return h`<div class="selbar no-print"><label class="check"><input type="checkbox" data-change="selAll" data-key="${key}" data-ids="${pax.map(function (p) { return p.id; }).join(',')}" ${sel.length && sel.length === pax.length ? new Safe('checked') : ''}>${sel.length ? t('{n} selected', { n: sel.length }) : t('Select all')}</label>
+      ${sel.length ? h`${btn('nmPax', ids, t('Copy NM1 commands'), 'copy')}${can ? h`${btn('fillDetails', '', t('Dates and details'), 'pencil', 's', 'data-ids="' + esc(ids) + '"')}${btn('ownTicket', ids, t('Independent ticket'), 'ticket', 's')}` : ''}${ownership(g) === 'MINE' ? h`<select class="inp auto s" data-change="paxHandling" data-ids="${ids}" aria-label="${t('Handling status of the selected passengers')}">${options([['FOLLOW', t('Same as the group')]].concat(HANDLING.slice(2).map(function (s) { return [s, t(HANDLING_TEXT[s])]; })), '', t('Handling status'))}</select>` : ''}` : ''}</div>
+    <div class="tbl" id="pt-${g.id}"><table class="dense"><thead><tr><th class="no-print"><span class="sr">${t('Select')}</span></th><th class="num">${t('No.')}</th><th>${t('Passenger')}</th>${waits(g) ? h`<th>${t('Airport')}</th><th>${t('Travel dates')}</th>` : ''}<th>${t('Name check')}</th><th>${t('Handling')}</th><th>${t('Ticketing')}</th><th>${t('PNR and ticket')}</th><th>${t('Visa')}</th><th>${t('Requests')}</th></tr></thead><tbody>${pax.map(function (p) {
+      var b = one('Bookings', p.bookingId), bad = (X.issuesOf[p.id] || []).filter(function (i) { return i.severity === 'HIGH'; }), extra = [p.accessibility, p.seatRequest, p.mealRequest].filter(Boolean).join(', ');
+      return h`<tr><td class="no-print"><input type="checkbox" data-change="sel" data-key="${key}" data-id="${p.id}" ${sel.indexOf(p.id) >= 0 ? new Safe('checked') : ''} aria-label="${p.fullName}"></td><td class="num">${p.no}</td><td class="nowrap"><button type="button" class="linkish" data-act="pax" data-id="${p.id}">${p.fullName}</button>${bad.length ? h` <span title="${bad.map(function (i) { return t(ISSUE_TEXT[i.type][0]); }).join(', ')}" style="color:var(--s-PROBLEM)">${icon('triangle-alert')}</span>` : ''}</td>
+        ${waits(g) ? h`<td>${p.airport ? ltr(p.airport) : h`<span class="tag wait">${t('Not allocated')}</span>`}</td><td class="nowrap">${p.outboundDate && p.returnDate ? fmtDay(p.outboundDate) + ' - ' + fmtDay(p.returnDate) : h`<span class="tag wait">${t('Awaiting travel dates')}</span>`}</td>` : ''}
+        <td>${nameCheck(p)}</td><td class="nowrap">${p.handlingOwn ? handTag(p.handling) : h`<span class="soft">${t(HANDLING_TEXT[p.handling])}</span>`}</td><td class="nowrap">${tickTag(p.ticketing)}</td><td class="nowrap">${b ? ltr(b.pnr) : ''} ${p.ticketNumber ? ticketNo(p) : p.ticketing === 'INDEPENDENT' ? h`<span class="small soft" title="${p.ownTicketNote}">${p.ownTicketNote.slice(0, 40)}</span>` : ''}</td><td class="nowrap">${visa(p)}</td><td class="wrapn"><span class="clip" title="${p.note}">${p.note}${extra ? (p.note ? ', ' : '') + extra : ''}</span></td></tr>`; })}</tbody></table></div>`;
+}
+function groupCards(list, emptyText) {
+  return list.length ? h`<div class="gcs">${list.map(function (g) { return groupCard(g); })}</div>` : h`<div class="panel empty">${icon('inbox')}<p>${emptyText || t('No groups match these filters.')}</p>${emptyText ? '' : h`<button type="button" class="btn s" data-act="clearFilters">${t('Clear filters')}</button>`}</div>`;
+}
+
+/* ---------- destinations: the start screen ---------- */
+function workload() {
+  var cols = X.agents.filter(function (a) { return a.active || X.groups.some(function (g) { return g.agentId === a.id; }); }).map(function (a) { return [a.id, agentTag(a.id), a.name]; }).concat([['none', h`<span class="who"><span class="av none" aria-hidden="true">?</span>${t('No agent')}</span>`, t('No agent')]]);
+  return h`<section class="load" aria-label="${t('Workload')}">${cols.map(function (c) {
+    var gs = X.groups.filter(function (g) { return c[0] === 'none' ? !g.agentId : g.agentId === c[0]; }), st = tally(gs.reduce(function (l, g) { return l.concat(X.byGroup[g.id] || []); }, [])), on = (S.f.destinations || {}).agent === c[0], todo = X.tasks.filter(function (x) { return (x.agentId || 'none') === c[0] && x.type !== 'NO_AGENT'; }).length;
+    return h`<button type="button" class="${on ? 'on' : ''}" data-act="toggleFilter" data-screen="destinations" data-key="agent" data-value="${c[0]}" aria-pressed="${on ? 'true' : 'false'}"><span class="row apart">${c[1]}<b>${paxCount(st.n)}</b></span><span class="soft small">${groupCount(gs.length)}${todo ? ', ' + (todo === 1 ? t('1 open task') : t('{n} open tasks', { n: todo })) : ''}</span>${meterRow(t('Handled'), st.handled, st.n, 'hand')}${meterRow(t('Ticketed'), st.done, st.n, 'tick')}</button>`; })}</section>`;
+}
+var DEST_SORT = { pax: ['Most passengers', function (a, b) { return b.st.n - a.st.n; }], date: ['Earliest departure', function (a, b) { return (a.first || '9') < (b.first || '9') ? -1 : (a.first || '9') > (b.first || '9') ? 1 : b.st.n - a.st.n; }], free: ['Most without an agent', function (a, b) { return b.st.free - a.st.free || b.st.n - a.st.n; }],
+  work: ['Most open work', function (a, b) { return (b.st.n - b.st.done) - (a.st.n - a.st.done) || b.tasks - a.tasks; }], done: ['Least completed', function (a, b) { return pct(a.st.handled + a.st.done, a.st.n * 2) - pct(b.st.handled + b.st.done, b.st.n * 2) || b.st.n - a.st.n; }], code: ['Airport code', function (a, b) { return (a.code || 'ZZZZ') < (b.code || 'ZZZZ') ? -1 : 1; }], region: ['Region', null] };
+function destCard(d) {
+  var st = d.st, ag = X.agents.filter(function (a) { return st.agent[a.id] || a.active; }), ex = d.code ? [] : expectedAirports(d.country);
+  return h`<article class="dest ${d.code ? '' : 'waits'}"><button type="button" class="hit" data-act="dest" data-id="${d.key}" aria-label="${d.code || country(d.country)}, ${paxCount(st.n)}"></button>
+    <div class="row apart" style="flex-wrap:nowrap;align-items:flex-start"><div><span class="code ltr">${d.code || ex.map(function (a) { return a.code; }).join(' / ') || '?'}</span><div class="strong">${d.code ? where(d.code, d.country) : country(d.country)}</div></div><div class="total"><b>${st.n}</b><button type="button" class="star ${isFav(d.key) ? 'on' : ''}" data-act="favorite" data-id="${d.key}" aria-pressed="${isFav(d.key) ? 'true' : 'false'}" aria-label="${t('Favourite')}: ${d.code || d.country}">${icon('star')}</button><br><span class="small soft">${groupCount(d.groups.length)}</span></div></div>
+    <div class="small soft">${d.first ? t('First departure {date}', { date: fmtDay(d.first) }) : ''}</div>
+    <div class="split" role="img" aria-label="${t('Agents')}">${ag.map(function (a) { return st.agent[a.id] ? h`<i style="--c:var(--agent-${agentIndex(a.id)});flex:${st.agent[a.id]}"></i>` : ''; })}${st.free ? h`<i class="free" style="flex:${st.free}"></i>` : ''}</div>
+    <div class="who3">${ag.map(function (a) { return h`<span><i style="--c:var(--agent-${agentIndex(a.id)})"></i>${first(a.name)} <b>${st.agent[a.id] || 0}</b></span>`; })}<span><i class="free"></i>${t('No agent')} <b>${st.free}</b></span></div>
+    <div>${meterRow(t('Handled'), st.handled, st.n, 'hand')}${meterRow(t('Ticketed'), st.done, st.n, 'tick')}</div>
+    <div class="row tight">${st.dates ? h`<span class="tag wait">${icon('hourglass')}${t('Awaiting travel dates')} ${st.dates}</span>` : ''}${st.airport ? h`<span class="tag wait">${icon('map-pin')}${t('Airport not allocated')} ${st.airport}</span>` : ''}${st.info - Math.max(st.dates, st.airport) > 0 ? h`<span class="tag warn">${t('Awaiting information')} ${st.info - Math.max(st.dates, st.airport)}</span>` : ''}</div></article>`;
+}
+V.destinations = function () {
+  if (!X.pax.length) return welcome();
+  var f = S.f.destinations || (S.f.destinations = {}), mode = S.tab.dest || 'cards', q = (f.q || '').toLowerCase(), sort = DEST_SORT[S.tab.destSort] ? S.tab.destSort : 'pax';
+  var list = Object.keys(X.dest).map(function (k) { return X.dest[k]; }).filter(function (d) {
+    if (f.region && d.region !== f.region) return false;
+    if (f.agent && !d.groups.some(function (g) { return f.agent === 'none' ? !g.agentId : g.agentId === f.agent; })) return false;
+    if (f.only === 'fav' && !isFav(d.key)) return false; if (f.only === 'wait' && !d.st.dates && !d.st.airport) return false; if (f.only === 'open' && d.st.done === d.st.n) return false;
+    return !q || (d.code + ' ' + (d.code ? city(d.code) : expectedAirports(d.country).map(function (a) { return a.code; }).join(' ')) + ' ' + d.country + ' ' + country(d.country)).toLowerCase().indexOf(q) >= 0;
+  }).sort(DEST_SORT[sort][1] || DEST_SORT.pax[1]);
+  var regions = REGION_ORDER.filter(function (r) { return list.some(function (d) { return d.region === r; }); }), recent = (S.prefs.recent || []).map(function (id) { return one('TravelGroups', id); }).filter(function (g) { return g && !g.archived; }).slice(0, 5);
+  var only = [['wait', t('Awaiting dates or airport')], ['open', t('Not fully ticketed')], ['fav', t('Favourites')]];
+  return h`${pageHead(t('Destinations'), '', seg('dest', mode, [['cards', t('Cards'), 'layout-grid'], ['table', t('Table'), 'table'], ['map', t('Map'), 'map']], t('View')))}
+    ${workload()}
+    <div class="filters">${filterText('destinations', t('Search airport, city or country'))}<label class="check small">${t('Sort')} <select class="inp auto" id="f-destSort" data-change="tabPick" data-key="destSort">${options(Object.keys(DEST_SORT).map(function (k) { return [k, t(DEST_SORT[k][0])]; }), sort)}</select></label>${filterSelect('destinations', 'agent', t('Every agent'), agentOptions())}${filterSelect('destinations', 'region', t('Every region'), regionOptions())}
+      ${only.map(function (x) { return h`<button type="button" class="chip" data-act="toggleFilter" data-screen="destinations" data-key="only" data-value="${x[0]}" aria-pressed="${f.only === x[0] ? 'true' : 'false'}">${x[0] === 'fav' ? icon('star') : ''}${x[1]}</button>`; })}${clearButton('destinations')}</div>
+    ${recent.length && !filtersOn('destinations') ? h`<div class="row small"><span class="muted">${t('Recently viewed')}</span>${recent.map(function (g) { return h`<button type="button" class="chip" data-act="openGroup" data-id="${g.id}">${groupName(g)}</button>`; })}</div>` : ''}
+    ${mode === 'map' ? worldMap('', f.region) : ''}
+    ${!list.length ? h`<div class="panel empty">${icon('globe')}<p>${t('No airports match these filters.')}</p><button type="button" class="btn s" data-act="clearFilters">${t('Clear filters')}</button></div>` : mode === 'table' ?
+      h`<div class="panel tbl"><table><thead><tr><th>${t('Airport')}</th><th>${t('City and country')}</th><th>${t('First departure')}</th><th class="num">${t('Passengers')}</th><th class="num">${t('Groups')}</th>${X.agents.map(function (a) { return h`<th class="num">${first(a.name)}</th>`; })}<th class="num">${t('No agent')}</th><th class="num">${t('Awaiting information')}</th><th class="num">${t('Handled')}</th><th class="num">${t('Ticketed')}</th></tr></thead><tbody>${list.map(function (d) { return h`<tr><td><button type="button" class="linkish" data-act="dest" data-id="${d.key}">${d.code ? ltr(d.code) : country(d.country)}</button></td><td>${d.code ? where(d.code, d.country) : country(d.country)}</td><td class="nowrap">${fmtDay(d.first)}</td><td class="num strong">${d.st.n}</td><td class="num">${d.groups.length}</td>${X.agents.map(function (a) { return h`<td class="num">${d.st.agent[a.id] || 0}</td>`; })}<td class="num">${d.st.free}</td><td class="num">${d.st.info}</td><td class="num">${d.st.handled}</td><td class="num">${d.st.done}</td></tr>`; })}</tbody></table></div>` :
+      sort === 'region' ? regions.map(function (r) { var l = list.filter(function (d) { return d.region === r; }), s = l.reduce(function (n, d) { return n + d.st.n; }, 0); return h`<section class="region"><h2>${region(r)} <span>${paxCount(s)}, ${l.length === 1 ? t('1 airport') : t('{n} airports', { n: l.length })}</span></h2><div class="dests">${l.map(destCard)}</div></section>`; }) : h`<div class="dests">${list.map(destCard)}</div>`}`;
+};
+function welcome() {
+  return h`<section class="panel empty" style="padding:56px 24px">${icon('file-spreadsheet')}<h1>${t('The flight desk is ready for the passenger list')}</h1><p style="max-width:60ch">${t('Import the Excel workbook to create the passengers, the travel groups and the list of details that still need attention. You see everything before it is saved.')}</p><button type="button" class="btn main" data-act="goImport">${icon('upload')}${t('Import the Excel workbook')}</button></section>`;
+}
+
+/* One destination: every travel group as a card, with everything needed to finish it. */
+V.airport = function () {
+  var d = X.dest[S.route.id]; if (!d) return h`${back('destinations', t('Destinations'))}${gone()}`;
+  var f = S.f.airport || (S.f.airport = {}), st = d.st, list = d.groups.filter(function (g) { return !f.agent || (f.agent === 'none' ? !g.agentId : g.agentId === f.agent); }).sort(function (a, b) { return waits(a) - waits(b) || groupSort(a, b); });
+  if (d.groups.length === 1 && S.open[d.groups[0].id] === undefined) S.open[d.groups[0].id] = true;
+  return h`${back('destinations', t('Destinations'))}
+    ${pageHead(d.code ? h`${ltr(d.code)} ${city(d.code)}` : h`${country(d.country)}`, h`${uniq(d.pax.map(function (p) { return country(p.country); })).join(', ')}. ${paxCount(st.n)}, ${groupCount(d.groups.length)}. ${t('Handled')} ${st.handled}, ${t('Ticketed')} ${st.done}.`, h`<button type="button" class="btn quiet icon star ${isFav(d.key) ? 'on' : ''}" data-act="favorite" data-id="${d.key}" aria-pressed="${isFav(d.key) ? 'true' : 'false'}" aria-label="${t('Favourite')}">${icon('star')}</button><button type="button" class="btn" data-act="copyDest" data-id="${d.key}">${icon('copy')}${t('Copy summary')}</button>`)}
+    ${d.groups.length > 1 ? h`<div class="row">${[['', t('All')]].concat(X.agents.filter(function (a) { return st.agent[a.id]; }).map(function (a) { return [a.id, first(a.name)]; }), st.free ? [['none', t('No agent')]] : []).map(function (x) { return h`<button type="button" class="chip" data-act="setFilter" data-screen="airport" data-key="agent" data-value="${x[0]}" aria-pressed="${(f.agent || '') === x[0] ? 'true' : 'false'}">${x[1]} <b>${x[0] === '' ? st.n : x[0] === 'none' ? st.free : st.agent[x[0]]}</b></button>`; })}<button type="button" class="btn quiet s" data-act="openAll" data-id="${d.key}">${icon(list.every(function (g) { return S.open[g.id]; }) ? 'chevron-up' : 'chevron-down')}${list.every(function (g) { return S.open[g.id]; }) ? t('Close all') : t('Open all')}</button></div>` : ''}
+    ${groupCards(list)}`;
+};
+
+V.groups = function () {
+  var f = S.f.groups || (S.f.groups = {}), tab = S.tab.groups || 'all', ok = X.groups.filter(function (g) { return !waits(g); }), aside = X.groups.filter(waits), list = (tab === 'ok' ? ok : tab === 'aside' ? aside : X.groups).filter(function (g) { return groupMatches(g, f); }).sort(groupSort);
+  var pax = function (l) { return l.reduce(function (n, g) { return n + X.st[g.id].n; }, 0); }, cap = S.tab.grMore || 20;
+  return h`${pageHead(t('All travel groups'), t('Same airport, same outbound date and same return date travel together.'))}
+    ${tabs('groups', tab, [['all', t('All')], ['ok', t('Ready to book')], ['aside', t('Awaiting details')]].map(function (x) { var l = x[0] === 'ok' ? ok : x[0] === 'aside' ? aside : X.groups; return [x[0], x[1], l.length + ' / ' + pax(l)]; }))}
+    ${groupFilters('groups')}
+    <p class="muted small">${groupCount(list.length)}, ${paxCount(pax(list))}</p>
+    ${groupCards(list.slice(0, cap), !X.groups.length || (tab === 'aside' && !filtersOn('groups')) ? t('Nothing is waiting. Every passenger has dates and an airport.') : '')}
+    ${list.length > cap ? h`<button type="button" class="btn" style="justify-self:center" data-act="more" data-key="grMore" data-n="20">${t('Show {n} more groups', { n: Math.min(20, list.length - cap) })}</button>` : ''}`;
+};
+
+/* The full group screen: itineraries, comparison, splitting, merging, history. */
+V.group = function () {
+  var g = one('TravelGroups', S.route.id); if (!g) return gone();
+  if (g.archived) return h`${gone()}${g.mergedInto && one('TravelGroups', g.mergedInto) ? h`<p>${t('It was merged into')} <button type="button" class="linkish" data-act="group" data-id="${g.mergedInto}">${groupName(g.mergedInto)}</button></p>` : ''}`;
+  var pax = X.byGroup[g.id] || [], tab = S.tab.group || 'pax', bks = bookingsOf(g.id), hs = hints(g), own = ownership(g), ro = own === 'OTHER' ? new Safe('disabled') : '';
+  return h`<div class="row apart no-print">${back('destinations', t('Destinations'))}<span class="small muted">${ltr(g.id)}, ${t('updated {when} by {who}', { when: fmtStamp(g.updatedAt), who: g.updatedBy })}</span></div>
+    <div class="sticky">${groupCard(g, { fixed: true })}</div>
+    ${hs.map(function (x) { return h`<div class="note blue">${icon('info')}<p>${x}</p></div>`; })}
+    <div class="two"><div class="stack">
+      ${tabs('group', tab, [['pax', t('Passengers'), pax.length, 'users'], ['bookings', t('Bookings'), bks.length || '', 'ticket'], ['amadeus', 'Amadeus', '', 'terminal'], ['history', t('History'), '', 'history']])}
+      ${tab === 'pax' ? h`<section class="panel pad stack s">${paxTable(g, pax)}</section>` : tab === 'bookings' ? groupBookings(g, pax, bks) : tab === 'amadeus' ? h`${nmBar()}${terminal(g, pax)}${namesTable(pax)}` : h`<section class="panel pad" id="groupHistory" data-id="${g.id}">${history_(g.id)}</section>`}
+    </div><aside class="stack no-print">
+      ${taskPanel(g)}
+      <form class="panel" data-form="groupPlan" data-id="${g.id}" data-version="${g.version}"><header><h2>${t('Plan')}</h2></header><div class="pad stack s"><label class="field"><span>${t('Next action')}</span><input name="nextAction" id="g-next" value="${g.nextAction}" maxlength="200" ${ro}></label><div class="grid2"><label class="field"><span>${t('Follow up on')}</span><input type="date" name="dueDate" id="g-due" value="${g.dueDate}" ${ro}></label><label class="field"><span>${t('Priority')}</span><select name="priority" id="g-pri" ${ro}>${options(Object.keys(PRIORITY_TEXT).map(function (p) { return [p, t(PRIORITY_TEXT[p])]; }), g.priority)}</select></label></div>
+        <label class="field"><span>${t('Special requests for the airline')}</span><textarea name="specialRequests" id="g-spec" ${ro}>${g.specialRequests}</textarea></label><label class="field"><span>${t('Internal notes')}</span><textarea name="notes" id="g-notes" ${ro}>${g.notes}</textarea></label><label class="field"><span>${t('Group label')}</span><input name="label" id="g-label" value="${g.label}" maxlength="60" ${ro}></label>${ro ? '' : h`<button class="btn">${icon('save')}${t('Save plan')}</button>`}</div></form>
+      <section class="panel"><header><h2>${t('Notes')}</h2></header><div class="pad stack s"><form class="stack s" data-form="comment" data-id="${g.id}"><label class="field"><span class="sr">${t('New note')}</span><textarea name="text" id="g-comment" placeholder="${t('Write a note for your colleague')}" required></textarea></label><button class="btn" style="justify-self:start">${icon('send', 'flip')}${t('Add note')}</button></form>${comments(g.id)}</div></section>
+      <section class="panel"><header><h2>${t('Group tools')}</h2></header><div class="pad row">${ro ? '' : h`<button type="button" class="btn s" data-act="split" data-id="${g.id}" ${pax.length < 2 ? new Safe('disabled') : ''}>${icon('split')}${t('Split')}</button>${btn('mergeGroups', g.id, t('Merge'), 'merge')}`}${own === 'MINE' ? h`${btn('assign', g.id, t('Transfer'), 'arrow-left-right')}${btn('release', g.id, t('Release'), 'undo-2')}` : ''}${btn('copyGroup', g.id, t('Copy summary'), 'copy')}${btn('exportGroup', g.id, t('Export to Excel'), 'file-down')}</div></section>
+    </aside></div>`;
+};
+function taskPanel(g) { var l = (X.tasksOf[g.id] || []).slice().sort(taskSort); return h`<section class="panel"><header><h2>${t('To do')}</h2><button type="button" class="btn s end" data-act="taskNew" data-id="${g.id}">${icon('plus')}${t('Add a task')}</button></header><ul class="todo">${l.length ? l.map(function (x) { return taskRow(x, true); }) : h`<li class="muted">${t('Nothing to do here.')}</li>`}</ul></section>`; }
+function comments(gid) { var c = S.log.filter(function (l) { return l.groupId === gid && l.action === 'COMMENT'; }).reverse(); return c.length ? logList(c.slice(0, 10)) : ''; }
+function history_(gid) {
+  var c = S.hist && S.hist.id === gid ? S.hist : null;
+  if (!c || c.rev !== S.rev) { var rev = S.rev; call('log.query', { groupId: gid, size: 500 }).then(function (r) { S.hist = { id: gid, rev: rev, rows: r.rows }; var el = $('#groupHistory'); if (el && el.dataset.id === gid) el.innerHTML = logList(r.rows).s; }).catch(function () { }); }
+  return c ? logList(c.rows) : h`<div class="stack s"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>`;
+}
+/** What a flight desk should notice before calling the airline. */
+function hints(g) {
+  var pax = X.byGroup[g.id] || [], out = [], late = pax.filter(function (p) { return p.returnTime && p.returnTime < '03:00'; })[0], early = pax.filter(function (p) { return p.outboundTime && p.outboundTime < '03:00'; })[0];
+  if (late) out.push(t('The return leaves TLV at {time} on {date}, just after midnight. Check-in is on the evening of {before}.', { time: late.returnTime, date: fmtDay(late.returnDate), before: fmtDay(addDays(late.returnDate, -1)) }));
+  if (early) out.push(t('The outbound flight leaves at {time} on {date}, just after midnight. Check-in is on the evening of {before}.', { time: early.outboundTime, date: fmtDay(early.outboundDate), before: fmtDay(addDays(early.outboundDate, -1)) }));
+  if (g.type === 'CONFIRMED' && uniq(pax.map(function (p) { return [p.airport, p.outboundDate, p.returnDate].join(); })).length > 1) out.push(t('This group mixes different airports or dates, because groups were merged.'));
+  return out;
+}
+
+/* ---------- bookings inside a group ---------- */
+/** What one passenger pays. A value on the passenger wins over the value on the booking. */
+function paxPrice(p, b) { return p.ticketPrice !== '' && p.ticketPrice !== undefined ? p.ticketPrice : b.confirmedPrice; }
+function paxFee(p, b) { return p.serviceFee !== '' && p.serviceFee !== undefined ? p.serviceFee : b.serviceFee; }
+function price(b) { return b.confirmedPrice !== '' ? b.confirmedPrice : b.quotedPrice; }
+function cost(b) {
+  if (live(b)) {
+    var on = onBooking(b), known = on.filter(function (p) { return paxPrice(p, b) !== ''; }), sum = function (l, f) { return l.reduce(function (n, p) { return n + (Number(f(p, b)) || 0); }, 0); };
+    return { n: on.length, known: known.length, fares: sum(on, paxPrice), fees: sum(on, paxFee), total: sum(on, paxPrice) + sum(on, paxFee), mixed: uniq(known.map(function (p) { return paxPrice(p, b); })).length > 1 };
+  }
+  var n = count(X.byGroup[b.groupId] || [], function (p) { return !p.bookingId && p.ticketSource !== 'OWN'; }), each = (Number(price(b)) || 0) + (Number(b.serviceFee) || 0);
+  return { n: n, known: price(b) === '' ? 0 : n, each: each, total: each * n };
+}
+function segLine(s) { return h`<li class="row"><b class="ltr">${s.airline} ${s.flightNo}${s.bookingClass ? ' ' + s.bookingClass : ''}</b><span class="ltr">${s.from} → ${s.to}</span><span>${fmtWeek(s.depDate)}</span><span class="ltr">${s.depTime}${s.arrTime ? ' - ' + s.arrTime : ''}${s.arrDate && s.arrDate !== s.depDate ? ' (' + fmtDay(s.arrDate) + ')' : ''}</span></li>`; }
+function flights(b) { var l = X.seg[b.id] || [], part = function (d, label) { var x = l.filter(function (s) { return s.direction === d; }); return x.length ? h`<div><small class="muted">${label}</small><ul>${x.map(segLine)}</ul></div>` : ''; }; return l.length ? h`<div class="grid2">${part('OUT', t('To Tel Aviv'))}${part('RET', t('Home'))}</div>` : h`<p class="muted">${t('No flights entered yet.')}</p>`; }
+function bookingTag(b) { return h`<span class="tag ${b.status === 'TICKETED' ? 'ok' : b.status === 'TICKETING' ? 'warn' : b.status === 'CANCELLED' ? 'bad' : ''}">${t(BOOKING_TEXT[b.status])}</span>`; }
+function fareText(b) { return [b.cabin && t(CABIN_TEXT[b.cabin]), b.bookingClass && t('class {x}', { x: b.bookingClass }), b.fareBasis, b.baggage && t('baggage {x}', { x: b.baggage })].filter(Boolean).join(', '); }
+function groupBookings(g, pax, bks) {
+  var mine = ownership(g) === 'MINE', props = bks.filter(function (b) { return b.status === 'PROPOSED'; }), rest = bks.filter(function (b) { return b.status !== 'PROPOSED'; }), free = pax.filter(function (p) { return !p.bookingId && p.ticketSource !== 'OWN'; });
+  if (waits(g)) return h`<section class="panel empty">${icon('hourglass')}<p>${t('Bookings open once the passengers have dates and an airport.')}</p></section>`;
+  var row = function (label, fn) { return h`<tr><td class="soft">${label}</td>${props.map(function (b) { return h`<td>${fn(b)}</td>`; })}</tr>`; };
+  var cheapest = props.filter(function (b) { return price(b) !== ''; }).sort(function (a, b) { return cost(a).each - cost(b).each; })[0], sameCur = uniq(props.map(function (b) { return b.currency; })).length === 1;
+  return h`<div class="row apart no-print"><span class="soft">${free.length ? t('{n} passengers are not on a booking yet', { n: free.length }) : t('Every passenger is on a booking')}</span>${mine ? h`<span class="row">${btn('bookingNew', g.id, t('Add an itinerary to compare'), 'scale', '')}${btn('addPnr', g.id, t('Add PNR'), 'plus', 'main')}</span>` : ''}</div>
+    ${rest.map(function (b) { var c = cost(b), on = onBooking(b);
+      return h`<section class="panel"><header><h2>${ltr(b.pnr || t('No PNR'))}</h2>${bookingTag(b)}<span class="soft">${b.airline}${b.airlineLocator ? h` ${t('airline locator')} ${ltr(b.airlineLocator)}` : ''}</span>${toTicket(b) ? dueTag(b.ticketingDeadline, t('Ticket by')) : ''}<span class="end row no-print">${live(b) && mine ? h`${btn('allocate', b.id, t('Passengers'), 'users')}${btn('fares', b.id, t('Fares and requests'), 'credit-card')}${b.status === 'CONFIRMED' ? btn('toTicketing', b.id, t('Send to ticketing'), 'send', 's', 'data-on="1"') : b.status === 'TICKETING' ? btn('toTicketing', b.id, t('Take back from ticketing'), '', 's quiet') : ''}` : ''}${mine ? btn('bookingEdit', b.id, t('Edit'), 'pencil') : ''}${live(b) && mine ? btn('bookingCancel', b.id, t('Cancel booking'), '', 's danger') : ''}</span></header>
+        <div class="pad stack s">${flights(b)}${live(b) ? h`<div class="tbl"><table class="dense"><thead><tr><th class="num">${t('No.')}</th><th>${t('Passenger')}</th><th>${t('Ticket number')}</th><th class="num">${t('Ticket price')}</th><th class="num">${t('Service fee')}</th><th>${t('Fare')}</th><th>${t('Requests')}</th></tr></thead><tbody>${on.map(function (p) { return h`<tr><td class="num">${p.no}</td><td>${p.fullName}</td><td>${p.ticketNumber ? ticketNo(p) : tickTag(p.ticketing)}</td><td class="num">${ltr(money(paxPrice(p, b), b.currency))}</td><td class="num">${ltr(money(paxFee(p, b), b.currency))}</td><td class="small">${fareText({ cabin: p.cabin || b.cabin, bookingClass: p.bookingClass || b.bookingClass, fareBasis: p.fareBasis || b.fareBasis, baggage: p.baggage || b.baggage })}</td><td class="small wrapn">${[p.seatRequest && t('Seat') + ': ' + p.seatRequest, p.mealRequest && t('Meal') + ': ' + p.mealRequest, p.accessibility].filter(Boolean).join(', ')}</td></tr>`; })}</tbody></table></div>${c.known ? h`<p>${t('Total')} <b class="ltr">${money(c.total, b.currency)}</b> <span class="soft">${t('tickets')} ${ltr(money(c.fares, b.currency))}, ${t('service fees')} ${ltr(money(c.fees, b.currency))}${c.known < c.n ? ', ' + t('{n} passengers without a price', { n: c.n - c.known }) : ''}</span></p>` : ''}` : h`<p class="muted">${b.cancelReason}</p>`}${b.specialRequests ? h`<p class="soft">${b.specialRequests}</p>` : ''}${b.notes ? h`<p class="soft">${b.notes}</p>` : ''}</div></section>`; })}
+    ${props.length ? h`<section class="panel"><header><h2>${t('Compare itineraries')}</h2></header><div class="tbl"><table><thead><tr><th></th>${props.map(function (b, i) { return h`<th>${b.label || t('Option {n}', { n: i + 1 })}</th>`; })}</tr></thead><tbody>
+      ${row(t('Airline'), function (b) { return b.airline; })}${row(t('To Tel Aviv'), function (b) { return h`<ul>${(X.seg[b.id] || []).filter(function (s) { return s.direction === 'OUT'; }).map(segLine)}</ul>`; })}${row(t('Home'), function (b) { return h`<ul>${(X.seg[b.id] || []).filter(function (s) { return s.direction === 'RET'; }).map(segLine)}</ul>`; })}
+      ${row(t('Quoted price per passenger'), function (b) { return price(b) === '' ? '' : h`<b class="ltr">${money(price(b), b.currency)}</b>${cheapest === b && sameCur && props.length > 1 ? h` <span class="tag ok">${t('Lowest')}</span>` : ''}`; })}${row(t('Service fee'), function (b) { return ltr(money(b.serviceFee, b.currency)); })}${row(t('Fare'), fareText)}
+      ${row(t('Total for {n} passengers', { n: free.length }), function (b) { return price(b) === '' ? '' : h`<b class="ltr">${money(cost(b).total, b.currency)}</b>`; })}${row(t('Ticketing deadline'), function (b) { return dueTag(b.ticketingDeadline); })}${row(t('Internal notes'), function (b) { return b.notes; })}
+      ${mine ? h`<tr class="no-print"><td></td>${props.map(function (b) { return h`<td><span class="row">${btn('allocate', b.id, t('Book this one'), '', 's main')}${btn('bookingEdit', b.id, t('Edit'))}${btn('bookingReject', b.id, t('Not chosen'), '', 's quiet')}</span></td>`; })}</tr>` : ''}</tbody></table></div></section>` : bks.length ? '' : h`<section class="panel empty">${icon('ticket')}<p>${t('Add the PNR when it is booked, or add several itineraries first and compare them.')}</p></section>`}`;
+}
+
+/* ---------- Amadeus ---------- */
+function nmFormat(list) { var out = list.map(nm1); if (S.prefs.nmCase === 'lower') out = out.map(function (x) { return x.toLowerCase(); }); return out.join(S.prefs.nmSep === 'semi' ? ';' : '\n'); }
+function nmSel() { var s = S.sel.nm || []; return X.pax.filter(function (p) { return s.indexOf(p.id) >= 0; }); }
+function nmBar() {
+  var sel = nmSel(), soft = count(sel, function (p) { return !p.nameVerified; }), one_ = function (key, list) { var v = S.prefs[key] || list[0][0]; return h`<div class="seg s" role="group">${list.map(function (x) { return h`<button type="button" data-act="pref" data-key="${key}" data-value="${x[0]}" aria-pressed="${v === x[0] ? 'true' : 'false'}">${x[1]}</button>`; })}</div>`; };
+  return h`<div class="nmbar no-print"><b>${sel.length === 1 ? t('1 passenger selected') : t('{n} passengers selected', { n: sel.length })}</b>${soft ? h`<span class="tag warn">${icon('triangle-alert')}${t('{n} not verified', { n: soft })}</span>` : ''}<span class="row end">${one_('nmSep', [['line', t('One per line')], ['semi', t('With ;')]])}${one_('nmCase', [['upper', 'ABC'], ['lower', 'abc']])}${sel.length ? btn('selNone', '', t('Clear'), '', 's quiet', 'data-key="nm"') : ''}<button type="button" class="btn s main" data-act="nmSelected" ${sel.length ? '' : new Safe('disabled')}>${icon('copy')}${t('Copy selected')}</button></span></div>`;
+}
+function terminal(g, pax) {
+  var ok = pax.filter(function (p) { return p.nameVerified; }), sel = S.sel.nm || [], low = S.prefs.nmCase === 'lower', every = pax.length && pax.every(function (p) { return sel.indexOf(p.id) >= 0; });
+  return h`<section class="term"><header><label class="check"><input type="checkbox" data-change="selAdd" data-key="nm" data-ids="${pax.map(function (p) { return p.id; }).join(',')}" ${every ? new Safe('checked') : ''} aria-label="${t('Select all')}: ${groupName(g)}"><span dir="auto">${groupName(g)}</span></label><span dir="auto" class="dim">${t('{a} of {b} names verified', { a: ok.length, b: pax.length })}</span><span class="end">${btn('names', g.id, t('Check names'), 'badge-check')}<button type="button" class="btn s" data-act="copyNm1" data-id="${g.id}" ${ok.length ? '' : new Safe('disabled')}>${icon('copy')}${t('Copy all verified')} (${ok.length})</button></span></header>
+    <ol>${pax.map(function (p, i) { var c = nm1(p); return h`<li class="${p.nameVerified ? 'ok' : ''}"><input type="checkbox" data-change="sel" data-key="nm" data-id="${p.id}" ${sel.indexOf(p.id) >= 0 ? new Safe('checked') : ''} aria-label="${p.fullName}"><span>${i + 1}</span><code>${low ? c.toLowerCase() : c}</code><em dir="auto">${p.nameVerified ? t('verified') : p.nameConfidence === 'ambiguous' ? t('not verified, order unclear') : t('not verified')}</em>${btn('copyOne', p.id, '', 'copy', 's icon', 'aria-label="' + esc(t('Copy') + ' ' + c) + '"')}</li>`; })}</ol></section>`;
+}
+function namesTable(pax) {
+  return h`<form class="panel" data-form="names"><header><h2>${t('Check names against the passport')}</h2><button class="btn s main end">${icon('save')}${t('Save names')}</button></header>${namesGrid(pax)}</form>`;
+}
+function namesGrid(pax) {
+  return h`<div class="tbl"><table class="names"><thead><tr><th>${t('Name in the workbook')}</th><th>${t('Last name')}</th><th>${t('First name')}</th><th>${t('Middle names')}</th><th>${t('Command')}</th><th>${t('Verified')}</th></tr></thead><tbody>${pax.map(function (p) { var id = p.id, f = function (n) { return h`<input class="inp" id="n-${id}-${n}" data-id="${id}" data-f="${n}" data-version="${p.version}" value="${p[n]}" dir="ltr" autocomplete="off" aria-label="${fieldText(n)}: ${p.fullName}">`; };
+    return h`<tr data-names="${id}"><td>${p.no} ${p.fullName}${p.nameConfidence === 'ambiguous' && !p.nameVerified ? h`<br><span class="small muted">${t('Check which part is the surname')}</span>` : ''}</td><td>${f('lastName')}</td><td>${f('firstName')}</td><td>${f('middleNames')}</td><td><code class="cmd" data-cmd>${nm1(p)}</code></td><td><input type="checkbox" id="n-${id}-verified" data-id="${id}" data-f="nameVerified" ${p.nameVerified ? new Safe('checked') : ''} aria-label="${t('Verified')}: ${p.fullName}"></td></tr>`; })}</tbody></table></div>`;
+}
+V.amadeus = function () {
+  var f = S.f.amadeus || (S.f.amadeus = {}), list = X.groups.filter(function (g) { return !waits(g) || f.aside; }).filter(function (g) { return groupMatches(g, f); }).sort(groupSort), ok = count(X.pax, function (p) { return p.nameVerified; });
+  if (f.names) list = list.filter(function (g) { var v = count(X.byGroup[g.id] || [], function (p) { return p.nameVerified; }), n = X.st[g.id].n; return f.names === 'todo' ? v < n : v === n; });
+  var cap = S.tab.amaMore || 12, shown = list.slice(0, cap);
+  return h`${pageHead(t('Amadeus'), t('Name commands in passenger order. Orange commands are a suggestion until someone checks the passport. Titles, gender and birth dates are never added.'), h`<button type="button" class="btn" data-act="readItinerary">${icon('plane')}${t('Paste an itinerary')}</button>`)}
+    ${nmBar()}
+    <div class="filters">${filterText('amadeus', t('Search airport, name, PNR or group'))}${filterSelect('amadeus', 'agent', t('Every agent'), agentOptions())}${filterSelect('amadeus', 'dest', t('Every airport'), destOptions())}${filterSelect('amadeus', 'names', t('Every name check'), [['todo', t('Names to verify')], ['ok', t('All verified')]])}<label class="check"><input type="checkbox" data-change="filterCheck" data-screen="amadeus" data-key="aside" ${f.aside ? new Safe('checked') : ''}>${t('Show groups awaiting details')}</label><span class="muted small">${t('{a} of {b} names verified', { a: ok, b: X.pax.length })}</span></div>
+    ${shown.length ? shown.map(function (g) { return terminal(g, X.byGroup[g.id] || []); }) : groupCards([])}
+    ${list.length > shown.length ? h`<button type="button" class="btn" style="justify-self:center" data-act="more" data-key="amaMore" data-n="12">${t('Show {n} more groups', { n: Math.min(12, list.length - shown.length) })}</button>` : ''}`;
+};
+
+/* ---------- to-do list ---------- */
+var TASK_TEXT = { MISSING_AIRPORT: '{n} passengers without a departure airport', MISSING_DATES: '{n} passengers awaiting travel dates', NAMES: '{n} names to check against the passport', NO_AGENT: 'No agent yet', HANDLED_NO_PNR: 'Handling completed, but {n} passengers have no PNR', NO_DEADLINE: 'PNR {pnr} has no ticketing deadline', DEADLINE: 'The ticketing deadline of PNR {pnr} is close',
+  NO_TICKETS: 'PNR {pnr}: {n} passengers without a ticket number', VISA: '{n} passengers need a visa follow-up', DATES_DIFFER: 'PNR {pnr}: the flights differ from the dates of {n} passengers', APPROVAL: 'Waiting for approval', PROBLEM: 'Problem to solve', SOURCE_REMOVED: '{n} passengers are not in the latest workbook' };
+var TASK_KIND = { MISSING_AIRPORT: 'Airport missing', MISSING_DATES: 'Dates missing', NAMES: 'Names to verify', NO_AGENT: 'No agent', HANDLED_NO_PNR: 'Handled without a PNR', NO_DEADLINE: 'No ticketing deadline', DEADLINE: 'Deadline close', NO_TICKETS: 'Tickets missing', VISA: 'Visa follow-up', DATES_DIFFER: 'Dates differ', APPROVAL: 'Approval', PROBLEM: 'Problem', SOURCE_REMOVED: 'Not in the latest file', MANUAL: 'Own task' };
+var TASK_DO = { MISSING_AIRPORT: ['airports', 'Allocate'], MISSING_DATES: ['dates', 'Enter dates'], NAMES: ['names', 'Check names'], NO_AGENT: ['mine', 'Assign to me'], HANDLED_NO_PNR: ['addPnr', 'Add PNR'], NO_DEADLINE: ['bookingEdit', 'Enter deadline', 1], DEADLINE: ['tickets', 'Enter tickets'], NO_TICKETS: ['tickets', 'Enter tickets'], VISA: ['visas', 'Update visas'], DATES_DIFFER: ['groupBook', 'Compare'], SOURCE_REMOVED: ['reviewRemoved', 'Review'], APPROVAL: ['openGroup', 'Open'], PROBLEM: ['openGroup', 'Open'] };
+var PRI_ORDER = ['URGENT', 'HIGH', 'NORMAL', 'LOW'];
+function taskSort(a, b) { return PRI_ORDER.indexOf(a.priority) - PRI_ORDER.indexOf(b.priority) || ((a.dueDate || '9') < (b.dueDate || '9') ? -1 : (a.dueDate || '9') > (b.dueDate || '9') ? 1 : a.id < b.id ? -1 : 1); }
+function taskText(x) { var b = one('Bookings', x.bookingId); return x.auto ? t(TASK_TEXT[x.type] || x.type, { n: x.details ? x.details.n : '', pnr: b ? b.pnr : '' }) : x.title; }
+function taskRow(x, inGroup) {
+  var g = one('TravelGroups', x.groupId), d = TASK_DO[x.type], done = x.state === 'DONE', can = !g || ownership(g) !== 'OTHER' || x.agentId === S.me.id;
+  return h`<li class="${done ? 'done' : ''} p-${x.priority}"><input type="checkbox" data-change="taskDone" data-id="${x.id}" ${done ? new Safe('checked') : ''} ${can ? '' : new Safe('disabled')} aria-label="${t('Done')}: ${taskText(x)}"><div class="grow"><span>${taskText(x)}</span>${!inGroup && g ? h`<br><button type="button" class="linkish small" data-act="openGroup" data-id="${g.id}">${groupName(g)}</button> <span class="small muted">${g.agentId ? first((one('Agents', g.agentId) || {}).name) : ''}</span>` : ''}${done ? h`<br><span class="small muted">${x.doneBy}, ${fmtStamp(x.doneAt)}${x.note ? ': ' + x.note : ''}</span>` : ''}</div>
+    ${x.dueDate && !done ? dueTag(x.dueDate) : ''}${can ? h`<select class="inp auto s no-print" data-change="taskPriority" data-id="${x.id}" aria-label="${t('Priority')}">${options(PRI_ORDER.map(function (p) { return [p, t(PRIORITY_TEXT[p])]; }), x.priority)}</select>` : ''}${d && can && !done ? btn(d[0], d[2] ? x.bookingId : x.groupId, t(d[1]), '', 's no-print') : ''}</li>`;
+}
+V.mywork = function () {
+  var who = S.tab.who || S.me.id, f = S.f.mywork || (S.f.mywork = {}), tab = S.tab.mywork || 'todo', is = function (id) { return who === 'all' || (id || 'none') === who; }, a = one('Agents', who), mine = X.groups.filter(function (g) { return is(g.agentId); }), st = tally(mine.reduce(function (l, g) { return l.concat(X.byGroup[g.id] || []); }, []));
+  var tasks = all('Tasks').filter(function (x) { var g = one('TravelGroups', x.groupId); return is(x.agentId) && !(g && g.archived) && x.state === (tab === 'closed' ? 'DONE' : 'OPEN') && (who !== 'none' || x.type !== 'NO_AGENT') && (!f.type || x.type === f.type) && (!f.pri || x.priority === f.pri); }).sort(tab === 'closed' ? function (x, y) { return x.doneAt < y.doneAt ? 1 : -1; } : taskSort);
+  var kinds = uniq(X.tasks.filter(function (x) { return is(x.agentId); }).map(function (x) { return x.type; })), cap = S.tab.todoMore || 40, openN = X.tasks.filter(function (x) { return is(x.agentId) && x.type !== 'NO_AGENT'; }).length;
+  var groups = mine.filter(function (g) { return groupMatches(g, f) && (tab !== 'groups' || !f.open || g.handling !== 'HANDLED' || ['FULLY_TICKETED', 'INDEPENDENT'].indexOf(g.ticketing) < 0); }).sort(groupSort), gcap = S.tab.grMore || 20;
+  return h`${pageHead(who === S.me.id ? t('My work') : a ? t('Work of {name}', { name: a.name }) : who === 'none' ? t('Groups without an agent') : t('Everybody'), h`${groupCount(mine.length)}, ${paxCount(st.n)}. ${t('Handled')} ${st.handled}, ${t('Ticketed')} ${st.done}.`, seg('who', who, X.agents.filter(function (x) { return x.active || x.id === who; }).map(function (x) { return [x.id, x.id === S.me.id ? t('Me') : first(x.name)]; }).concat([['none', t('No agent')], ['all', t('All')]]), t('Agent')))}
+    ${tabs('mywork', tab, [['todo', t('To do'), openN, 'list-todo'], ['groups', t('Travel groups'), mine.length, 'luggage'], ['closed', t('Ticked off'), '', 'check']])}
+    ${tab === 'groups' ? h`${groupFilters('mywork', ['agent'])}${groupCards(groups.slice(0, gcap), filtersOn('mywork') ? '' : t('No groups here yet. Open Destinations and take the ones you will handle.'))}${groups.length > gcap ? h`<button type="button" class="btn" style="justify-self:center" data-act="more" data-key="grMore" data-n="20">${t('Show {n} more groups', { n: Math.min(20, groups.length - gcap) })}</button>` : ''}` :
+      h`<div class="filters">${filterSelect('mywork', 'type', t('Every kind of task'), Object.keys(TASK_KIND).filter(function (k) { return kinds.indexOf(k) >= 0; }).map(function (k) { return [k, t(TASK_KIND[k]) + ' (' + count(X.tasks, function (x) { return x.type === k && is(x.agentId); }) + ')']; }))}${filterSelect('mywork', 'pri', t('Every priority'), PRI_ORDER.map(function (p) { return [p, t(PRIORITY_TEXT[p])]; }))}${clearButton('mywork')}<button type="button" class="btn s end" data-act="taskNew" data-id="">${icon('plus')}${t('Add a task')}</button></div>
+      ${tasks.length ? h`<section class="panel"><ul class="todo">${tasks.slice(0, cap).map(function (x) { return taskRow(x); })}</ul></section>${tasks.length > cap ? h`<button type="button" class="btn" style="justify-self:center" data-act="more" data-key="todoMore" data-n="40">${t('Show {n} more', { n: Math.min(40, tasks.length - cap) })}</button>` : ''}` : h`<div class="panel empty">${icon('check-check')}<p>${tab === 'closed' ? t('Nothing was ticked off yet.') : mine.length ? t('Nothing to do. Well done.') : t('Take a travel group in Destinations, and its tasks appear here.')}</p>${mine.length ? '' : btn('nav', '', t('Destinations'), 'globe', '', 'data-to="destinations"')}</div>`}`}`;
+};
+
+/* ---------- calendar ---------- */
+var CAL = { dep: ['Departure from home', 'plane-takeoff'], arr: ['Arrival in Israel', 'plane-landing'], ret: ['Departure from TLV', 'plane-takeoff'], due: ['Ticketing deadline', 'calendar-clock'] };
+/** Confirmed events come from the flights of a PNR. Everybody else counts with the dates they asked for. */
+function events() {
+  var out = [];
+  X.groups.forEach(function (g) {
+    var pax = X.byGroup[g.id] || [], base = { gid: g.id, code: g.airport };
+    var add = function (o) { out.push(Object.assign({}, base, o)); };
+    bookingsOf(g.id).filter(live).forEach(function (b) {
+      var n = onBooking(b).length, l = X.seg[b.id] || [], o = l.filter(function (s) { return s.direction === 'OUT'; })[0];
+      if (toTicket(b) && b.ticketingDeadline) add({ kind: 'due', d: b.ticketingDeadline.slice(0, 10), time: b.ticketingDeadline.slice(11), n: n, bid: b.id, pnr: b.pnr, sure: true });
+      if (o) add({ kind: 'dep', d: o.depDate, time: o.depTime, n: n, bid: b.id, pnr: b.pnr, flight: o.airline + o.flightNo, route: o.from + '-' + o.to, sure: true });
+      l.forEach(function (s) {
+        if (s.to === 'TLV') add({ kind: 'arr', d: s.arrDate || s.depDate, time: s.arrTime, n: n, bid: b.id, pnr: b.pnr, flight: s.airline + s.flightNo, route: s.from + '-TLV', sure: true });
+        if (s.from === 'TLV') add({ kind: 'ret', d: s.depDate, time: s.depTime, n: n, bid: b.id, pnr: b.pnr, flight: s.airline + s.flightNo, route: 'TLV-' + s.to, sure: true });
+      });
+    });
+    var asked = {}, put_ = function (kind, d, time) { if (!d) return; var k = kind + d; (asked[k] = asked[k] || { kind: kind, d: d, time: time, n: 0, sure: false }).n++; };
+    pax.forEach(function (p) { var l = p.bookingId ? X.seg[p.bookingId] || [] : []; if (!l.some(function (s) { return s.direction === 'OUT'; })) put_('dep', p.outboundDate, p.outboundTime); if (!l.some(function (s) { return s.direction === 'RET'; })) put_('ret', p.returnDate, p.returnTime); });
+    Object.keys(asked).forEach(function (k) { add(asked[k]); });
+  });
+  return out.sort(function (a, b) { return a.d + (a.time || '99') < b.d + (b.time || '99') ? -1 : 1; });
+}
+function eventLine(e, long) {
+  var tip = [t(CAL[e.kind][0]), e.sure ? e.kind === 'due' ? 'PNR ' + e.pnr : t('Confirmed flight') : t('Requested date'), paxCount(e.n), groupName(e.gid), e.pnr].filter(Boolean).join(', ');
+  return h`<button type="button" class="ev k-${e.kind} ${e.sure ? 'sure' : ''}" data-act="${e.bid ? 'groupBook' : 'openGroup'}" data-id="${e.gid}" title="${tip}" aria-label="${tip}">${icon(CAL[e.kind][1], e.kind === 'ret' ? 'flip' : '')}<b class="ltr">${e.code || '?'}</b>${e.kind === 'due' ? h`<span class="ltr">${e.pnr}</span>` : h`<span>${e.n}</span>`}${e.flight ? h`<span class="ltr fl">${e.flight}</span>` : ''}${long && e.time ? h`<span class="ltr">${e.time}</span>` : ''}</button>`;
+}
+V.calendar = function () {
+  var f = S.f.calendar || (S.f.calendar = {}), mode = S.tab.cal || 'month', off = S.tab.calKinds || '', list = events().filter(function (e) { var g = one('TravelGroups', e.gid); return off.indexOf(e.kind) < 0 && (!f.agent || (f.agent === 'none' ? !g.agentId : g.agentId === f.agent)) && (!f.sure || (f.sure === 'yes') === e.sure) && (!f.dest || destKey(g) === f.dest); });
+  var byDay = {}; list.forEach(function (e) { (byDay[e.d] = byDay[e.d] || []).push(e); });
+  var days = Object.keys(byDay).sort(), travel = list.filter(function (e) { return e.kind !== 'due'; }).map(function (e) { return e.d; }).sort(), month = S.tab.calMonth || (travel[0] || days[0] || today()).slice(0, 7), sum = function (l, k) { return l.filter(function (e) { return e.kind === k; }).reduce(function (n, e) { return n + e.n; }, 0); };
+  var head = h`${pageHead(t('Calendar'), '', seg('cal', mode, [['month', t('Month'), 'calendar-days'], ['list', t('List'), 'list'], ['line', t('Timeline'), 'calendar-range']], t('View')))}
+    <div class="filters">${Object.keys(CAL).map(function (k) { var on = off.indexOf(k) < 0; return h`<button type="button" class="chip ev k-${k} sure" data-act="calKind" data-id="${k}" aria-pressed="${on ? 'true' : 'false'}">${icon(CAL[k][1], k === 'ret' ? 'flip' : '')}${t(CAL[k][0])}</button>`; })}${filterSelect('calendar', 'sure', t('Confirmed and requested'), [['yes', t('Confirmed flights only')], ['no', t('Requested dates only')]])}${filterSelect('calendar', 'agent', t('Every agent'), agentOptions())}${filterSelect('calendar', 'dest', t('Every airport'), destOptions())}${clearButton('calendar')}</div>
+    <div class="row small soft"><span class="ev sure key">${t('Solid: confirmed in a PNR')}</span><span class="ev key">${t('Dashed: requested by the passenger')}</span></div>`;
+  if (!list.length) return h`${head}<div class="panel empty">${icon('calendar-days')}<p>${t('No dates match these filters.')}</p></div>`;
+  if (mode === 'list') return h`${head}<div class="panel tbl"><table class="dense"><thead><tr><th>${t('Date')}</th><th>${t('What')}</th><th>${t('Based on')}</th><th>${t('Travel group')}</th><th>${t('Flight')}</th><th>${t('Time')}</th><th class="num">${t('Passengers')}</th><th>${t('PNR')}</th><th>${t('Agent')}</th></tr></thead><tbody>${days.map(function (d) { return byDay[d].map(function (e, i) { return h`<tr class="${i ? '' : 'newday'}"><td class="nowrap strong">${i ? '' : fmtWeek(d)}</td><td class="nowrap">${icon(CAL[e.kind][1], e.kind === 'ret' ? 'flip' : '')} ${t(CAL[e.kind][0])}</td><td>${e.sure ? h`<span class="tag ok">${t('Confirmed')}</span>` : h`<span class="tag dash">${t('Requested')}</span>`}</td><td><button type="button" class="linkish" data-act="${e.bid ? 'groupBook' : 'openGroup'}" data-id="${e.gid}">${groupName(e.gid)}</button></td><td class="nowrap">${e.flight ? ltr(e.flight + ' ' + e.route) : ''}</td><td>${ltr(e.time || '')}</td><td class="num">${e.n}</td><td>${ltr(e.pnr || '')}</td><td class="nowrap">${agentTag(one('TravelGroups', e.gid).agentId)}</td></tr>`; }); })}</tbody></table></div>`;
+  if (mode === 'line') {
+    var gs = uniq(list.filter(function (e) { return e.kind !== 'due'; }).map(function (e) { return e.gid; })).map(function (id) { var l = list.filter(function (e) { return e.gid === id && e.kind !== 'due'; }), o = l.filter(function (e) { return e.kind === 'dep' || e.kind === 'arr'; }), r = l.filter(function (e) { return e.kind === 'ret'; }); return { g: one('TravelGroups', id), a: (o[0] || r[0]).d, b: (r[r.length - 1] || o[o.length - 1]).d, sure: l.every(function (e) { return e.sure; }), part: l.some(function (e) { return e.sure; }) }; }).sort(function (x, y) { return x.a < y.a ? -1 : x.a > y.a ? 1 : x.b < y.b ? -1 : 1; });
+    if (!gs.length) return h`${head}<div class="panel empty">${icon('calendar-range')}<p>${t('No dates match these filters.')}</p></div>`;
+    var from = gs[0].a, to = gs.map(function (x) { return x.b; }).sort().pop(), n = Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1, at = function (d) { return Math.round((Date.parse(d) - Date.parse(from)) / 86400000) + 1; };
+    return h`${head}<div class="panel tbl tline" id="calLine" style="--days:${n}"><div class="lrow lhead"><span></span>${Array.from({ length: n }, function (x, i) { var d = addDays(from, i), w = new Date(d + 'T00:00:00Z').getUTCDay(); return h`<span class="${w === 6 ? 'we' : ''}"><small>${fmtDate(d, { day: undefined, year: undefined, month: undefined, weekday: 'narrow' })}</small>${+d.slice(8)}${i === 0 || d.slice(8) === '01' ? h`<em>${fmtDate(d, { day: undefined, year: undefined })}</em>` : ''}</span>`; })}</div>${gs.map(function (x) { return h`<div class="lrow"><button type="button" class="linkish" data-act="openGroup" data-id="${x.g.id}">${ltr(x.g.airport || '?')} <span class="soft small">${X.st[x.g.id].n}</span></button><button type="button" class="lbar ${x.sure ? 'sure' : x.part ? 'part' : ''}" style="grid-column:${at(x.a) + 1} / ${at(x.b) + 2};--c:var(--agent-${x.g.agentId ? agentIndex(x.g.agentId) : 2})" data-act="openGroup" data-id="${x.g.id}" title="${groupName(x.g)}, ${paxCount(X.st[x.g.id].n)}">${fmtDay(x.a)} - ${fmtDay(x.b)}</button></div>`; })}</div>`;
+  }
+  var firstDay = month + '-01', start = addDays(firstDay, -((new Date(firstDay + 'T00:00:00Z').getUTCDay() - (S.lang === 'he' ? 0 : 1) + 7) % 7)), next = addDays(month + '-28', 5).slice(0, 7), cells = [];
+  for (var d = start; d < next + '-01' || cells.length % 7; d = addDays(d, 1)) cells.push(d);
+  return h`${head}<section class="panel"><header><button type="button" class="btn icon s" data-act="calGo" data-id="${addDays(firstDay, -1).slice(0, 7)}" aria-label="${t('Previous month')}">${icon('chevron-left', 'flip')}</button><h2>${fmtDate(firstDay, { day: undefined, month: 'long' })}</h2><button type="button" class="btn icon s" data-act="calGo" data-id="${next}" aria-label="${t('Next month')}">${icon('chevron-right', 'flip')}</button><span class="end small soft">${t('Outbound')} ${sum(list.filter(function (e) { return e.d.slice(0, 7) === month; }), 'dep')}, ${t('Return')} ${sum(list.filter(function (e) { return e.d.slice(0, 7) === month; }), 'ret')}</span></header>
+    <div class="cal">${cells.slice(0, 7).map(function (d) { return h`<span class="wd">${fmtDate(d, { day: undefined, month: undefined, year: undefined, weekday: 'short' })}</span>`; })}${cells.map(function (d) { var l = byDay[d] || [], all_ = S.open['day' + d], cap = 5; return h`<div class="day ${d.slice(0, 7) === month ? '' : 'out'} ${d === today() ? 'now' : ''} ${l.length ? '' : 'none'}"><span class="dn"><b>${+d.slice(8)}</b><span class="onlym">${fmtWeek(d)}</span>${sum(l, 'dep') ? h`<small title="${t('Departure from home')}">${t('out')} ${sum(l, 'dep')}</small>` : ''}${sum(l, 'ret') ? h`<small title="${t('Departure from TLV')}">${t('back')} ${sum(l, 'ret')}</small>` : ''}</span>${l.slice(0, all_ ? 99 : cap).map(function (e) { return eventLine(e); })}${l.length > cap ? h`<button type="button" class="linkish small" data-act="toggle" data-id="day${d}">${all_ ? t('Show less') : t('{n} more', { n: l.length - cap })}</button>` : ''}</div>`; })}</div></section>`;
+};
+
+/* ---------- overview ---------- */
+V.dashboard = function () {
+  if (!X.pax.length) return welcome();
+  var st = tally(X.pax), ok = X.groups.filter(function (g) { return !waits(g); }), aside = X.groups.filter(waits);
+  var airports = Object.keys(X.dest).filter(function (k) { return X.dest[k].code; }).length, countries = uniq(X.pax.map(function (p) { return p.country; })).length;
+  var firstOut = X.pax.map(function (p) { return p.outboundDate; }).filter(Boolean).sort()[0], left = firstOut ? daysTo(firstOut) : null;
+  var say = h`<div class="map-say"><h1>${t('{n} passengers from {c} countries, flying to Tel Aviv from {a} airports', { n: st.n, c: countries, a: airports })}</h1>
+    ${meterRow(t('Handled'), st.handled, st.n, 'hand')}${meterRow(t('Ticketed'), st.done, st.n, 'tick')}${left !== null && left > 0 ? h`<p>${t('{n} days to the first departure', { n: left })}</p>` : ''}</div>`;
+  var fig = function (n, label, act, attrs) { return h`<button type="button" data-act="${act}" ${new Safe(attrs || '')}><b>${n}</b><span>${label}</span></button>`; };
+  var deadlines = X.bookings.filter(function (b) { return toTicket(b) && b.ticketingDeadline; }).sort(by('ticketingDeadline')).slice(0, 6);
+  var pipe = function (title, list, text, counts, key) { return h`<div><h2>${title}</h2><div class="pipe">${list.filter(function (s) { return counts[s]; }).map(function (s) { return h`<button type="button" class="x-${s}" style="--n:${counts[s]}" data-act="goPax" data-key="${key}" data-value="${s}" title="${t(text[s])}: ${counts[s]}" aria-label="${t(text[s])}: ${counts[s]}">${counts[s] / st.n > .035 ? counts[s] : ''}</button>`; })}</div>
+      <div class="legend">${list.filter(function (s) { return counts[s] || key === 'handling'; }).map(function (s) { return h`<button type="button" data-act="goPax" data-key="${key}" data-value="${s}"><i class="dot x-${s}"></i>${t(text[s])} <b>${counts[s] || 0}</b></button>`; })}</div></div>`; };
+  return h`${worldMap(say)}
+    <section class="panel pad grid2 wide-gap" aria-label="${t('Passengers by status')}">${pipe(t('Handling'), HANDLING, HANDLING_TEXT, st.h, 'handling')}${pipe(t('Ticketing'), ['NOT_BOOKED', 'BOOKED', 'AWAITING_TICKETING', 'TICKETED', 'INDEPENDENT'], TICKETING_TEXT, st.k, 'ticketing')}</section>
+    <section class="figs" aria-label="${t('Key figures')}">
+      ${fig(st.free, t('Passengers without an agent'), 'goPax', 'data-key="agent" data-value="none"')}${fig(st.dates, t('Awaiting travel dates'), 'goPax', 'data-key="flag" data-value="dates"')}${fig(st.airport, t('Airport not allocated'), 'goPax', 'data-key="flag" data-value="airport"')}
+      ${fig(ok.length, t('Groups ready to book'), 'goGroups', 'data-tab="ok"')}${fig(aside.length, t('Groups awaiting details'), 'goGroups', 'data-tab="aside"')}${fig(count(X.pax, function (p) { return !p.nameVerified; }), t('Names to verify'), 'goPax', 'data-key="flag" data-value="names"')}${fig(count(X.pax, function (p) { return p.visa === 'Y' && p.visaStatus !== 'APPROVED'; }), t('Visas to follow up'), 'goPax', 'data-key="flag" data-value="visa"')}
+    </section>
+    ${workload()}
+    <div class="cols">
+      <div class="stack">
+        <section class="panel"><header><h2>${t('Passengers by travel date')}</h2><span class="end">${seg('chart', S.tab.chart || 'chart', [['chart', t('Chart')], ['table', t('Table')]], t('View'))}</span></header>
+          <div class="pad">${(S.tab.chart || 'chart') === 'chart' ? h`<div class="chartbox"><canvas id="dateChart" role="img" aria-label="${t('Passengers by travel date')}"></canvas></div>` : dateTable()}</div></section>
+        <section class="panel"><header><h2>${t('Progress by region')}</h2></header><div class="pad bars">${REGION_ORDER.map(function (r) {
+          var s = tally(X.pax.filter(function (p) { return p.region === r; })); if (!s.n) return '';
+          return h`<button type="button" class="bar-row" data-act="goDest" data-region="${r}"><strong>${region(r)} <span class="soft">${s.n}</span></strong><span>${meterRow(t('Handled'), s.handled, s.n, 'hand')}${meterRow(t('Ticketed'), s.done, s.n, 'tick')}</span></button>`; })}</div></section>
+      </div>
+      <div class="stack">
+        <section class="panel"><header><h2>${t('Next ticketing deadlines')}</h2></header><div class="pad stack s">${deadlines.length ? deadlines.map(function (b) { return h`<div class="row apart"><button type="button" class="linkish" data-act="groupBook" data-id="${b.groupId}">${ltr(b.pnr)} ${groupName(b.groupId)}</button>${dueTag(b.ticketingDeadline)}</div>`; }) : h`<p class="muted">${t('No open deadlines. They appear here once a PNR has a ticketing deadline.')}</p>`}</div></section>
+        <section class="panel"><header><h2>${t('Recent activity')}</h2><button type="button" class="btn s end" data-act="nav" data-to="log">${t('Full log')}</button></header><div class="pad">${logList(S.log.slice().reverse().filter(function (l) { return ['BOOKING_UPDATE', 'IMPORT_KEPT', 'USER_CHANGED', 'SETTING_CHANGED', 'EXPORT', 'FARE_UPDATE'].indexOf(l.action) < 0; }).slice(0, 7), true)}</div></section>
+      </div>
+    </div>`;
+};
+function dateRows() {
+  var m = {}; X.pax.forEach(function (p) { [['outboundDate', 0], ['returnDate', 1]].forEach(function (f) { if (p[f[0]]) (m[p[f[0]]] = m[p[f[0]]] || [0, 0])[f[1]]++; }); });
+  return Object.keys(m).sort().map(function (d) { return [d, m[d][0], m[d][1]]; });
+}
+function dateTable() { return h`<div class="tbl" style="max-height:224px"><table><thead><tr><th>${t('Date')}</th><th class="num">${t('Fly to Tel Aviv')}</th><th class="num">${t('Fly home')}</th></tr></thead><tbody>${dateRows().map(function (r) { return h`<tr><td>${fmtWeek(r[0])}</td><td class="num">${r[1] || ''}</td><td class="num">${r[2] || ''}</td></tr>`; })}</tbody></table></div>`; }
+
+/* ---------- passengers ---------- */
+var FLAGS = [['dates', 'Awaiting travel dates', function (p) { return !p.outboundDate || !p.returnDate; }], ['airport', 'Airport not allocated', function (p) { return !p.airport; }], ['nopnr', 'Not on a booking', function (p) { return !p.bookingId && p.ticketSource !== 'OWN'; }], ['names', 'Names to verify', function (p) { return !p.nameVerified; }],
+  ['visa', 'Visas to follow up', function (p) { return p.visa === 'Y' && p.visaStatus !== 'APPROVED'; }], ['requests', 'With a request', function (p) { return p.note || p.accessibility || p.mealRequest || p.seatRequest; }], ['removed', 'Not in the latest file', function (p) { return p.sourceState === 'REMOVED'; }]];
+function passengerList() {
+  var f = S.f.passengers || (S.f.passengers = {}), q = (f.q || '').toLowerCase(), src = f.flag === 'archived' ? all('Passengers').filter(function (p) { return p.archived; }) : X.pax, flag = FLAGS.filter(function (x) { return x[0] === f.flag; })[0];
+  return src.filter(function (p) {
+    var g = groupOf(p) || {}, b = one('Bookings', p.bookingId);
+    if (f.handling && p.handling !== f.handling) return false; if (f.ticketing && p.ticketing !== f.ticketing) return false;
+    if (f.region && p.region !== f.region) return false; if (f.country && p.country !== f.country) return false; if (f.airport && p.airport !== f.airport) return false;
+    if (f.agent && (f.agent === 'none' ? g.agentId : g.agentId !== f.agent)) return false;
+    if (f.visa && (f.visa === '?' ? p.visa : p.visa !== f.visa)) return false;
+    if (flag && !flag[2](p)) return false;
+    return !q || [p.no, p.fullName, p.country, country(p.country), p.airport, p.groupId, b ? b.pnr : '', p.ticketNumber, p.note, p.lastName + '/' + p.firstName].join(' ').toLowerCase().indexOf(q) >= 0;
+  });
+}
+V.passengers = function () {
+  var f = S.f.passengers || (S.f.passengers = {}), list = passengerList();
+  var s = S.tab.sort || ['no', 1], val = { agent: function (p) { var a = one('Agents', (groupOf(p) || {}).agentId); return a ? a.name : '~'; }, handling: function (p) { return HANDLING.indexOf(p.handling); } }[s[0]] || function (p) { return p[s[0]] === '' ? '~' : p[s[0]]; };
+  list.sort(function (a, b) { var x = val(a), y = val(b); if (typeof x !== typeof y) { x = String(x); y = String(y); } return (x < y ? -1 : x > y ? 1 : a.no - b.no) * s[1]; });
+  var th = function (key, label, cls) { return h`<th class="${cls || ''}" aria-sort="${s[0] === key ? (s[1] > 0 ? 'ascending' : 'descending') : 'none'}"><button type="button" data-act="sort" data-key="${key}">${label}${s[0] === key ? icon(s[1] > 0 ? 'chevron-down' : 'chevron-up') : ''}</button></th>`; };
+  var ids = list.map(function (p) { return p.id; }), sel = (S.sel.pax || []).filter(function (id) { return ids.indexOf(id) >= 0; }), slim = !!S.prefs.compact;
+  return h`${pageHead(t('Passengers'), '', h`<button type="button" class="btn" data-act="compact" aria-pressed="${slim ? 'true' : 'false'}">${icon('list')}${t('Compact')}</button><button type="button" class="btn" data-act="exportPax">${icon('file-down')}${t('Export to Excel')}</button><button type="button" class="btn main" data-act="paxNew">${icon('user-plus')}${t('Add a passenger')}</button>`)}
+    <div class="filters">${filterText('passengers', t('Search name, number, PNR or ticket'))}${filterSelect('passengers', 'handling', t('Every handling status'), handlingOptions())}${filterSelect('passengers', 'ticketing', t('Every ticketing status'), ['NOT_BOOKED', 'BOOKED', 'AWAITING_TICKETING', 'TICKETED', 'INDEPENDENT'].map(function (x) { return [x, t(TICKETING_TEXT[x])]; }))}${filterSelect('passengers', 'agent', t('Every agent'), agentOptions())}${filterSelect('passengers', 'flag', t('Anything else'), FLAGS.map(function (x) { return [x[0], t(x[1])]; }).concat([['archived', t('Archived')]]))}${filterSelect('passengers', 'region', t('Every region'), regionOptions())}${filterSelect('passengers', 'country', t('Every country'), uniq(X.pax.map(function (p) { return p.country; })).sort().map(function (c) { return [c, country(c)]; }))}${filterSelect('passengers', 'airport', t('Every airport'), uniq(X.pax.map(function (p) { return p.airport; }).filter(Boolean)).sort().map(function (c) { return [c, c]; }))}${filterSelect('passengers', 'visa', t('Visa'), [['Y', t('Visa required')], ['N', t('Not required')], ['?', t('Not stated')]])}${clearButton('passengers')}</div>
+    <div class="row"><span class="muted small">${paxCount(list.length)}</span>${sel.length ? h`<span class="small strong">${t('{n} selected', { n: sel.length })}</span>${btn('fillDetails', '', t('Dates and details'), 'pencil', 's', 'data-ids="' + esc(sel.join(',')) + '"')}${btn('nmPax', sel.join(','), t('Copy NM1 commands'), 'copy')}${btn('selNone', '', t('Clear selection'), '', 's quiet', 'data-key="pax"')}` : ''}</div>
+    ${list.length ? h`<div class="panel tbl tall ${slim ? 'slim' : ''}" id="paxTable"><table class="dense"><thead><tr><th><input type="checkbox" data-change="selAll" data-key="pax" data-ids="${ids.join(',')}" ${sel.length === ids.length ? new Safe('checked') : ''} aria-label="${t('Select all')}"></th>${th('no', t('No.'), 'num')}${th('fullName', t('Passenger'))}${th('country', t('Country'))}${th('airport', t('Airport'))}${th('outboundDate', t('Outbound'))}${th('returnDate', t('Return'))}${th('handling', t('Handling'))}${th('ticketing', t('Ticketing'))}<th>${t('PNR and ticket')}</th>${th('agent', t('Agent'))}<th>${t('Travel group')}</th>${slim ? '' : h`${th('visa', t('Visa'))}<th>${t('Name check')}</th><th>${t('Requests')}</th>`}</tr></thead><tbody>${list.map(function (p) {
+      var g = groupOf(p), b = one('Bookings', p.bookingId), miss = h`<span class="tag wait">${icon('hourglass')}${t('Awaiting')}</span>`;
+      return h`<tr><td><input type="checkbox" data-change="sel" data-key="pax" data-id="${p.id}" ${sel.indexOf(p.id) >= 0 ? new Safe('checked') : ''} aria-label="${p.fullName}"></td><td class="num">${p.no}</td><td class="nowrap"><button type="button" class="linkish" data-act="pax" data-id="${p.id}">${p.fullName}</button></td><td class="nowrap">${country(p.country)}</td><td>${p.airport ? ltr(p.airport) : miss}</td><td class="nowrap">${p.outboundDate ? h`${fmtDay(p.outboundDate)} ${p.outboundTime ? ltr(p.outboundTime) : ''}` : miss}</td><td class="nowrap">${p.returnDate ? h`${fmtDay(p.returnDate)} ${p.returnTime ? ltr(p.returnTime) : ''}` : miss}</td><td class="nowrap">${handTag(p.handling)}</td><td class="nowrap">${tickTag(p.ticketing)}</td><td class="nowrap">${b ? ltr(b.pnr) : ''} ${p.ticketNumber ? ticketNo(p) : ''}</td><td class="nowrap">${g && g.agentId ? agentTag(g.agentId) : ''}</td><td class="nowrap">${g ? h`<button type="button" class="linkish" data-act="openGroup" data-id="${g.id}">${groupName(g)}</button>` : ''}</td>${slim ? '' : h`<td class="nowrap">${visa(p)}</td><td>${nameCheck(p)}</td><td class="wrapn"><span class="clip" title="${p.note}">${p.note}</span></td>`}</tr>`; })}</tbody></table></div>` : h`<div class="panel empty">${icon('users')}<p>${t('No passengers match these filters.')}</p><button type="button" class="btn s" data-act="clearFilters">${t('Clear filters')}</button></div>`}`;
+};
+
+/* ---------- board ---------- */
+V.kanban = function () {
+  var f = S.f.kanban || (S.f.kanban = {}), mode = S.tab.board || 'handling', list = X.groups.filter(function (g) { return groupMatches(g, f); }).sort(groupSort), cols = mode === 'handling' ? HANDLING : TICKETING;
+  return h`${pageHead(t('Board'), mode === 'handling' ? t('Drag one of your groups to another column to change its handling status.') : t('The ticketing status is calculated from PNRs and ticket numbers, so these cards cannot be moved.'), seg('board', mode, [['handling', t('Handling')], ['ticketing', t('Ticketing')]], t('View')))}${groupFilters('kanban', mode === 'handling' ? ['handling'] : [])}
+    <div class="kan" id="kan">${cols.map(function (s) { var l = list.filter(function (g) { return g[mode] === s; }), n = l.reduce(function (x, g) { return x + X.st[g.id].n; }, 0);
+      return h`<section class="kcol" style="${mode === 'handling' ? cvar(s) : new Safe('--c:var(--line-2)')}" ${mode === 'handling' ? h`data-col="${s}"` : ''}><h2>${mode === 'handling' ? handTag(s) : tickTag(s)}<span title="${groupCount(l.length)}, ${paxCount(n)}">${l.length || ''}</span></h2><div class="kbody" id="k-${s}">${l.map(function (g) { var st = X.st[g.id], own = ownership(g); return h`<article class="kcard ${waits(g) ? 'waits' : ''}" ${mode === 'handling' && own !== 'OTHER' ? h`draggable="true" data-gid="${g.id}"` : ''}><div class="row apart"><button type="button" class="linkish" data-act="openGroup" data-id="${g.id}"><b class="code ltr">${g.airport || '?'}</b> <span class="small soft">${g.airport ? '' : country(g.country)}</span></button><span title="${g.agentId ? one('Agents', g.agentId).name : t('No agent')}">${g.agentId ? avatar(one('Agents', g.agentId).name, agentIndex(g.agentId)) : ''}</span></div><span class="small">${g.outboundDate ? h`${fmtDay(g.outboundDate)} - ${fmtDay(g.returnDate)}` : waitTags(g)}</span><span class="small soft">${paxCount(st.n)}</span>${mode === 'handling' ? tickTag(g.ticketing, st) : handTag(g.handling)}${dueTag(deadline(g.id), t('Ticket by'))}</article>`; })}</div></section>`; })}</div>`;
+};
+
+/* ---------- bookings ---------- */
+V.bookings = function () {
+  var f = S.f.bookings || (S.f.bookings = {}), q = (f.q || '').toLowerCase(), rank = { TICKETING: 0, CONFIRMED: 1, PROPOSED: 2, TICKETED: 3 }, list = X.bookings.filter(function (b) { var g = one('TravelGroups', b.groupId) || {}; return (!f.bstatus || b.status === f.bstatus) && (!f.agent || (f.agent === 'none' ? !g.agentId : g.agentId === f.agent)) && (!q || [b.pnr, b.airlineLocator, b.airline, b.label, groupName(b.groupId), b.groupId].concat((X.seg[b.id] || []).map(function (s) { return s.airline + s.flightNo; }), onBooking(b).map(function (p) { return p.fullName; })).join(' ').toLowerCase().indexOf(q) >= 0); }).sort(function (a, b) { var x = rank[a.status] === undefined ? 9 : rank[a.status], y = rank[b.status] === undefined ? 9 : rank[b.status]; return x - y || ((a.ticketingDeadline || '9') < (b.ticketingDeadline || '9') ? -1 : 1); });
+  var fig = function (s, label) { return h`<button type="button" data-act="toggleFilter" data-screen="bookings" data-key="bstatus" data-value="${s}" aria-pressed="${f.bstatus === s ? 'true' : 'false'}"><b>${count(X.bookings, function (b) { return b.status === s; })}</b><span>${t(label)}</span></button>`; };
+  return h`${pageHead(t('Bookings and PNRs'), t('Every PNR and every proposal. New ones are added on the travel group.'))}
+    <section class="figs">${fig('CONFIRMED', 'Confirmed')}${fig('TICKETING', 'Sent to ticketing')}${fig('TICKETED', 'Ticketed')}${fig('PROPOSED', 'Proposals')}<button type="button" data-act="goPax" data-key="flag" data-value="nopnr"><b>${count(X.pax, FLAGS[2][2])}</b><span>${t('Passengers not on a booking')}</span></button><button type="button" data-act="goReport" data-id="costs"><b>${icon('credit-card')}</b><span>${t('Costs by currency')}</span></button></section>
+    <div class="filters">${filterText('bookings', t('Search PNR, flight, passenger or airport'))}${filterSelect('bookings', 'bstatus', t('Every booking status'), Object.keys(BOOKING_TEXT).map(function (s) { return [s, t(BOOKING_TEXT[s])]; }))}${filterSelect('bookings', 'agent', t('Every agent'), agentOptions())}${clearButton('bookings')}</div>
+    ${list.length ? h`<div class="panel tbl"><table><thead><tr><th>${t('PNR')}</th><th>${t('Booking status')}</th><th>${t('Travel group')}</th><th>${t('Agent')}</th><th>${t('Flights')}</th><th class="num">${t('Passengers')}</th><th class="num">${t('Ticketed')}</th><th class="num">${t('Total')}</th><th>${t('Ticketing deadline')}</th></tr></thead><tbody>${list.map(function (b) { var c = cost(b), g = one('TravelGroups', b.groupId); return h`<tr><td><button type="button" class="linkish" data-act="groupBook" data-id="${b.groupId}">${ltr(b.pnr || b.label || b.id)}</button></td><td>${bookingTag(b)}</td><td class="nowrap">${groupName(b.groupId)}</td><td class="nowrap">${g ? agentTag(g.agentId) : ''}</td><td class="small">${b.airline} ${(X.seg[b.id] || []).map(function (s) { return h`<span class="ltr nowrap">${s.airline}${s.flightNo} ${s.from}-${s.to}</span> `; })}</td><td class="num">${c.n}</td><td class="num">${live(b) ? count(onBooking(b), function (p) { return p.ticketing === 'TICKETED'; }) : ''}</td><td class="num nowrap">${c.known ? ltr(money(c.total, b.currency)) : ''}</td><td>${toTicket(b) || b.status === 'PROPOSED' ? dueTag(b.ticketingDeadline) : ''}</td></tr>`; })}</tbody></table></div>` : h`<div class="panel empty">${icon('ticket')}<p>${X.bookings.length ? t('No bookings match these filters.') : t('No bookings yet. Open a travel group and add its PNR.')}</p><button type="button" class="btn" data-act="nav" data-to="destinations">${t('Destinations')}</button></div>`}`;
+};
+
+/* ---------- data quality ---------- */
+var ISSUE_TEXT = {
+  INVALID_TICKET: ['Ticket that does not count', 'The passenger has a ticket number, but it is not valid. It is not included in any ticketing figure until it is corrected.'], INVALID_BOOKING: ['Link to a booking that is not valid', 'The passenger is linked to a booking that does not exist, is not active, or belongs to another group. The passenger counts as not booked.'],
+  MISSING_DATES: ['No travel dates', 'The workbook gives no outbound and no return date.'], MISSING_OUTBOUND: ['No outbound date', 'Only the return date is known.'], MISSING_RETURN: ['No return date', 'Only the outbound date is known.'],
+  MISSING_AIRPORT: ['No departure airport', 'The country heading lists airports, but the passenger row does not say which one.'], INVALID_DATE: ['Date cannot be read', 'The text in the workbook is not a date.'], RETURN_BEFORE_DEPARTURE: ['Return before departure', 'The return date is earlier than the outbound date.'],
+  AIRPORT_CONFLICT: ['More than one airport', 'The passenger row names several airports.'], AIRPORT_COUNTRY: ['Airport does not match the country', 'The passenger row names an airport in another country.'], BOOKING_MISMATCH: ['Booking differs from the request', 'The booked flights do not match the dates or airport of the passenger.'],
+  DUPLICATE_PASSENGER: ['Possible duplicate', 'Another passenger has the same name.'], PASSPORT_EXPIRY: ['Passport expires too early', 'The passport must be valid for {n} months after the return. The period is set in Settings.'], UNKNOWN_AIRPORT: ['Unknown airport code', 'This three-letter code is not in the airport list.'],
+  SOURCE_DISPUTE: ['The new file has another value', 'The import kept the value in the system, because the passenger is booked, verified or handled by another agent. Accept the value from the file, or close with a note.'],
+  MISSING_VISA: ['Visa requirement not stated', 'The workbook does not say whether a visa is needed.'], OWN_TICKET: ['May have bought a ticket already', 'The note says the passenger has a ticket. Confirm it, or close the issue.'], PASSPORT_RENEWAL: ['Passport being renewed', 'The note mentions a renewal. Ticket only with the new passport details.'],
+  TIME_PREFERENCE: ['Flight times differ inside the group', 'Some passengers asked for a specific time and others did not, or they asked for different times.'], NO_PNR: ['Handled without a PNR', 'Handling is marked as completed, but some passengers are not on a PNR.'],
+  NO_TICKET_NUMBER: ['Ticketed without a ticket number', 'Recorded by version 1. Version 2 no longer allows it.'],
+  SUBTOTAL: ['Totals in the workbook do not add up', 'The number typed in the heading differs from the passenger rows. The system always counts the rows.'], UNVERIFIED_NAME: ['Name not verified', 'Compare the name with the passport before sending it to Amadeus.']
+};
+var ISSUE_ORDER = Object.keys(ISSUE_TEXT), ISSUE_SEVERE = { INVALID_DATE: 1, RETURN_BEFORE_DEPARTURE: 1, AIRPORT_CONFLICT: 1, AIRPORT_COUNTRY: 1, BOOKING_MISMATCH: 1, INVALID_TICKET: 1, INVALID_BOOKING: 1, DUPLICATE_PASSENGER: 1, PASSPORT_EXPIRY: 1 };
+function issueWho(i) {
+  if (i.entity === 'Passengers') { var p = one('Passengers', i.entityId); return p ? p.fullName : i.entityId; }
+  if (i.entity === 'TravelGroups') return groupName(i.entityId);
+  if (i.entity === 'Region') return region(i.entityId);
+  return country(i.entityId);
+}
+function issueSource(i) {
+  if (i.type === 'SUBTOTAL') return i.sourceValue === '-' ? t('empty') : i.sourceValue;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(i.sourceValue)) return fmtDate(i.sourceValue);
+  return i.sourceValue || t('empty');
+}
+var TICKET_WHY = { BAD_NUMBER: 'The number does not have 13 digits', DUPLICATE: 'The same number is recorded for {x}', NO_BOOKING: 'The passenger is not on a booking', BOOKING_MISSING: 'The booking does not exist', BOOKING_NOT_ACTIVE: 'The booking is cancelled or not confirmed', BAD_PNR: 'The booking has no valid PNR', OTHER_GROUP: 'The booking belongs to another travel group', OWN_NO_NOTE: 'Independently purchased, but nobody explained it' };
+function issueHint(i) {
+  var d = i.details || {};
+  if (i.type === 'INVALID_TICKET' || i.type === 'INVALID_BOOKING') { var twin = one('Passengers', d.sameAs); return t(TICKET_WHY[d.reason] || d.reason, { x: twin ? twin.fullName : d.sameAs }); }
+  if (i.type === 'MISSING_AIRPORT' && d.options && d.options.length) return t('Heading lists {x}', { x: d.options.join(', ') });
+  if (i.type === 'PASSPORT_EXPIRY') return d.expired ? t('Expired before the trip ends') : t('Needed until {date}', { date: fmtDate(d.need) });
+  if (i.type === 'BOOKING_MISMATCH') return t('Booked: {x}', { x: d.booked });
+  if (i.type === 'SOURCE_DISPUTE') return fieldText(i.field) + ', ' + t(WHY_TEXT[d.why] || 'edited by an agent');
+  if (i.type === 'DUPLICATE_PASSENGER') { var p = one('Passengers', d.sameAs); return t('Same name as number {n}', { n: p ? p.no : d.sameAs }); }
+  if (i.type === 'SUBTOTAL') return (i.field === 'airports' ? t('Airports') : t('Total')) + ', ' + t('row {n}', { n: d.row });
+  return '';
+}
+V.quality = function () {
+  var f = S.f.quality || (S.f.quality = {}), tab = S.tab.quality || 'OPEN', src = all('DataIssues').filter(function (i) { return tab === 'OPEN' ? i.state === 'OPEN' : i.state !== 'OPEN'; }), q = (f.q || '').toLowerCase(), removed = X.pax.filter(function (p) { return p.sourceState === 'REMOVED'; });
+  var match = function (i) { var p = i.entity === 'Passengers' ? one('Passengers', i.entityId) : null; if (p && p.archived && tab === 'OPEN') return false; return (!f.type || i.type === f.type) && (!f.region || (p ? p.region === f.region : false)) && (!f.group || (p ? p.groupId === f.group : i.entityId === f.group)) && (!q || (issueWho(i) + ' ' + i.sourceValue + ' ' + (p ? p.country + ' ' + p.airport + ' ' + p.no : '')).toLowerCase().indexOf(q) >= 0); };
+  var types = ISSUE_ORDER.filter(function (x) { return src.some(function (i) { return i.type === x; }); }), shownTypes = types.filter(function (x) { return !f.type || x === f.type; });
+  var head = h`${pageHead(t('Data quality'), t('The workbook values stay as they are until someone decides. Accept a proposal, enter the right value, or close the issue with a note.'), h`<button type="button" class="btn" data-act="scan">${icon('refresh-cw')}${t('Check again')}</button>`)}
+    ${tabs('quality', tab, [['OPEN', t('Open issues'), X.issues.length], ['REMOVED', t('Not in the latest file'), removed.length], ['CLOSED', t('Closed issues'), count(all('DataIssues'), function (i) { return i.state !== 'OPEN'; })]])}`;
+  if (tab === 'REMOVED') return h`${head}${removedList(removed)}`;
+  return h`${head}
+    <div class="filters">${filterText('quality', t('Search passenger, country or airport'))}${filterSelect('quality', 'type', t('Every problem'), types.map(function (x) { return [x, t(ISSUE_TEXT[x][0]) + ' (' + count(src, function (i) { return i.type === x; }) + ')']; }))}${filterSelect('quality', 'region', t('Every region'), regionOptions())}${f.group ? h`<button type="button" class="chip" data-act="setFilter" data-screen="quality" data-key="group" data-value="" aria-pressed="true">${groupName(f.group)} ${icon('x')}</button>` : ''}${clearButton('quality')}</div>
+    ${shownTypes.length ? shownTypes.map(function (x) {
+      var list = src.filter(function (i) { return i.type === x && match(i); }); if (!list.length) return '';
+      var open = S.tab['q' + x] || (x === 'UNVERIFIED_NAME' && f.type !== x ? 0 : 60), first_ = list.slice(0, open), sev = list[0].severity, prop = list.filter(function (i) { return i.proposedValue && i.entity === 'Passengers'; }), same = uniq(prop.map(function (i) { return i.proposedValue; }));
+      return h`<section class="panel"><header><span style="color:var(--s-${sev === 'HIGH' ? 'PROBLEM' : sev === 'MEDIUM' ? 'AWAITING_INFO' : 'UNASSIGNED'})">${icon(sev === 'HIGH' ? 'octagon-alert' : 'triangle-alert')}</span><div class="grow"><h2>${t(ISSUE_TEXT[x][0])} <span class="muted">${list.length}</span></h2><p class="small soft">${t(ISSUE_TEXT[x][1], { n: setting('PASSPORT_MIN_MONTHS', 6) })}</p></div>
+        <span class="row no-print">${tab === 'OPEN' && prop.length > 1 && same.length === 1 ? h`<button type="button" class="btn s main" data-act="acceptAll" data-ids="${prop.map(function (i) { return i.id; }).join(',')}">${t('Accept {x} for all {n}', { x: same[0], n: prop.length })}</button>` : ''}${tab === 'OPEN' && ['MISSING_DATES', 'MISSING_VISA', 'MISSING_OUTBOUND', 'MISSING_RETURN'].indexOf(x) >= 0 ? h`<button type="button" class="btn s" data-act="fillDetails" data-ids="${list.map(function (i) { return i.entityId; }).join(',')}">${icon('pencil')}${t('Fill in several')}</button>` : ''}${x === 'UNVERIFIED_NAME' && tab === 'OPEN' ? h`<button type="button" class="btn s" data-act="nav" data-to="amadeus">${t('Check names in Amadeus')}</button>` : ''}</span></header>
+        ${first_.length ? h`<div class="tbl"><table><thead><tr><th>${t('Record')}</th><th>${x === 'SOURCE_DISPUTE' ? t('Now in the system') : t('Value in the workbook')}</th><th>${x === 'SOURCE_DISPUTE' ? t('In the new file') : t('Proposed')}</th><th>${tab === 'OPEN' ? h`<span class="sr">${t('Actions')}</span>` : t('Outcome')}</th></tr></thead><tbody>${first_.map(function (i) { var p = i.entity === 'Passengers' && one('Passengers', i.entityId);
+          return h`<tr><td>${p ? h`<button type="button" class="linkish" data-act="pax" data-id="${p.id}">${p.fullName}</button><br><span class="small muted">${t('No.')} ${p.no}, ${country(p.country)}${p.airport ? h`, ${ltr(p.airport)}` : ''}</span>` : i.entity === 'TravelGroups' ? h`<button type="button" class="linkish" data-act="openGroup" data-id="${i.entityId}">${issueWho(i)}</button>` : issueWho(i)}</td><td class="wrapn"><span class="${x === 'SUBTOTAL' ? 'ltr' : ''}">${issueSource(i)}</span>${issueHint(i) ? h`<br><span class="small muted">${issueHint(i)}</span>` : ''}</td><td>${i.proposedValue ? h`<b class="ltr">${/^\d{4}-\d{2}-\d{2}$/.test(i.proposedValue) ? fmtDate(i.proposedValue) : i.proposedValue}</b>` : ''}</td>
+            <td class="num">${tab === 'OPEN' ? issueActions(i, p) : h`<span class="small" style="text-align:start;display:block">${t({ RESOLVED: 'Corrected', CLEARED: 'No longer a problem', DISMISSED: 'Closed with a note' }[i.state])}${i.note ? ': ' + i.note : ''}<br><span class="muted">${i.resolvedBy}, ${fmtStamp(i.resolvedAt)}</span>${i.state === 'DISMISSED' ? h` <button type="button" class="linkish" data-act="issueReopen" data-id="${i.id}">${t('Reopen')}</button>` : ''}</span>`}</td></tr>`; })}</tbody></table></div>` : ''}
+        ${list.length > open ? h`<div class="pad"><button type="button" class="btn s" data-act="more" data-key="q${x}" data-n="60">${t('Show {n} more', { n: Math.min(60, list.length - open) })}</button></div>` : ''}</section>`; }) : h`<div class="panel empty">${icon('shield-check')}<p>${tab === 'OPEN' ? t('No open issues.') : t('No closed issues yet.')}</p></div>`}`;
+};
+function issueActions(i, p) {
+  var b = function (act, text, cls) { return h`<button type="button" class="btn s ${cls || ''}" data-act="${act}" data-id="${i.id}">${text}</button>`; };
+  return h`<span class="row" style="justify-content:flex-end">${i.proposedValue && p ? b('accept', t(i.type === 'SOURCE_DISPUTE' ? 'Take the new value' : 'Accept {x}', { x: i.proposedValue }), 'main') : ''}${i.type === 'OWN_TICKET' ? btn('ownTicket', p.id, t('Yes, independent ticket'), '', 's main') : ''}${i.type === 'INVALID_TICKET' && i.details.reason === 'OWN_NO_NOTE' ? btn('ownTicket', p.id, t('Add the explanation'), '', 's main') : i.type === 'INVALID_TICKET' ? btn('badTicket', p.id, t('Remove the number'), '', 's main') : i.type === 'INVALID_BOOKING' ? (i.details.reason === 'BAD_PNR' ? btn('bookingEdit', p.bookingId, t('Correct the PNR'), '', 's main') : btn('badTicket', p.id, t('Remove the link'), '', 's main')) : ''}${i.type === 'MISSING_AIRPORT' ? btn('airports', p.groupId, t('Allocate airports'), '', 's main') : ''}${i.type === 'UNVERIFIED_NAME' ? btn('pax', p.id, t('Check')) : p && ['OWN_TICKET', 'DUPLICATE_PASSENGER', 'BOOKING_MISMATCH', 'MISSING_AIRPORT', 'SOURCE_DISPUTE', 'INVALID_TICKET', 'INVALID_BOOKING'].indexOf(i.type) < 0 ? h`<button type="button" class="btn s" data-act="fillDetails" data-ids="${p.id}">${t('Enter a value')}</button>` : ''}${['UNVERIFIED_NAME', 'INVALID_TICKET', 'INVALID_BOOKING'].indexOf(i.type) >= 0 ? '' : b('dismiss', t('Close with a note'), 'quiet')}</span>`;
+}
+/** The review of passengers who disappeared from the workbook. The program never removes them by itself. */
+function removedList(list) {
+  var kept = X.pax.filter(function (p) { return p.sourceState === 'KEPT'; });
+  return h`<div class="note blue">${icon('info')}<p>${t('These passengers were imported earlier but are missing from the newest workbook. Nothing was deleted and no booking was cancelled. Decide for each one: keep the passenger with a note, or archive.')}</p></div>
+    ${list.length ? h`<div class="panel tbl"><table><thead><tr><th>${t('Passenger')}</th><th>${t('Travel group')}</th><th>${t('Agent')}</th><th>${t('PNR and ticket')}</th><th>${t('Missing from')}</th><th><span class="sr">${t('Actions')}</span></th></tr></thead><tbody>${list.map(function (p) { var b = one('Bookings', p.bookingId), g = groupOf(p); return h`<tr><td><button type="button" class="linkish" data-act="pax" data-id="${p.id}">${p.no} ${p.fullName}</button><br><span class="small muted">${country(p.country)}</span></td><td class="nowrap">${groupName(g)}</td><td class="nowrap">${agentTag(g.agentId)}</td><td class="nowrap">${b ? h`<b class="ltr">${b.pnr}</b>` : ''} ${ticketNo(p)}</td><td class="ltr small">${p.sourceNote}</td><td><span class="row" style="justify-content:flex-end">${btn('keepPax', p.id, t('Keep'), '', 's main')}${b || p.ticketNumber ? h`<span class="small soft">${t('Booked: take off the PNR before archiving')}</span>` : btn('paxArchive', p.id, t('Archive'), 'archive', 's')}</span></td></tr>`; })}</tbody></table></div>` : h`<div class="panel empty">${icon('check-check')}<p>${t('Everybody in the system is in the newest workbook, or was reviewed.')}</p></div>`}
+    ${kept.length ? h`<section class="panel"><header><h2>${t('Kept after review')}</h2></header><div class="pad">${kept.map(function (p) { return h`<p>${p.no} ${p.fullName}: <span class="soft">${p.sourceNote}</span></p>`; })}</div></section>` : ''}`;
+}
+
+/* ---------- log ---------- */
+V.log = function () {
+  var f = S.f.log || (S.f.log = {}), key = JSON.stringify(f) + '|' + (S.tab.logPage || 0), c = S.logPage;
+  if (!c || c.key !== key || c.rev !== S.rev) {
+    var rev = S.rev; call('log.query', { q: f.q, user: f.user, action: f.action, from: f.from, to: f.to, page: S.tab.logPage || 0, size: 100 }).then(function (r) { S.logPage = { key: key, rev: rev, rows: r.rows, total: r.total }; if (S.route.name === 'log') draw(); }).catch(function (e) { toast(serverText(e), 'bad'); });
+  }
+  var page = S.tab.logPage || 0, rows = c ? c.rows : [];
+  return h`${pageHead(t('Activity log'), t('Every change, with its previous and new value. Entries cannot be edited or deleted here.'), h`<button type="button" class="btn" data-act="exportLog">${icon('file-down')}${t('Export to Excel')}</button>`)}
+    <div class="filters">${filterText('log', t('Search value, note or record'))}${filterSelect('log', 'user', t('Everyone'), X.agents.map(function (a) { return [a.name, a.name]; }))}${filterSelect('log', 'action', t('Every action'), Object.keys(ACTION_TEXT).map(function (a) { return [a, t(ACTION_TEXT[a]).replace(/[:.]? ?\{\w+\}.*$/, '')]; }))}<label class="check small">${t('From date')} <input class="inp" type="date" id="f-log-from" data-change="filter" data-screen="log" data-key="from" value="${f.from || ''}"></label><label class="check small">${t('To date')} <input class="inp" type="date" id="f-log-to" data-change="filter" data-screen="log" data-key="to" value="${f.to || ''}"></label>${filtersOn('log') ? h`<button type="button" class="btn quiet s" data-act="clearFilters">${icon('x')}${t('Clear filters')}</button>` : ''}</div>
+    ${!c ? h`<div class="panel pad stack s"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>` : rows.length ? h`<div class="panel tbl"><table><thead><tr><th>${t('Time')}</th><th>${t('User')}</th><th>${t('Record')}</th><th>${t('Action')}</th><th>${t('Field')}</th><th>${t('Previous value')}</th><th>${t('New value')}</th><th>${t('Note')}</th></tr></thead><tbody>${rows.map(function (l) {
+      var p = l.entity === 'Passengers' && one('Passengers', l.entityId), g = one('TravelGroups', l.groupId), fl = l.action === 'GROUP_MOVED' ? null : l.field;
+      return h`<tr><td class="nowrap" title="${l.ts}">${fmtDay(l.ts)} ${ltr(new Date(l.ts).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' }))}</td><td class="nowrap">${l.userName}</td><td>${p ? h`<button type="button" class="linkish" data-act="pax" data-id="${p.id}">${p.fullName}</button>` : g ? h`<button type="button" class="linkish" data-act="group" data-id="${g.id}">${groupName(g)}</button>` : ltr(l.entityId)}</td><td>${t(ACTION_TEXT[l.action] || l.action).replace(/[:.]? ?\{\w+\}.*$/, '')}</td><td>${fieldText(l.field)}</td><td class="wrapn"><span class="clip">${l.previousValue ? valueText(fl, l.previousValue) : ''}</span></td><td class="wrapn"><span class="clip">${l.newValue ? valueText(fl, l.newValue) : ''}</span></td><td class="wrapn small">${l.note}</td></tr>`; })}</tbody></table></div>
+      <div class="row apart"><span class="muted small">${t('{a} to {b} of {n}', { a: page * 100 + 1, b: page * 100 + rows.length, n: c.total })}</span><span class="row"><button type="button" class="btn s" data-act="logPage" data-step="-1" ${page ? '' : new Safe('disabled')}>${t('Newer')}</button><button type="button" class="btn s" data-act="logPage" data-step="1" ${(page + 1) * 100 < c.total ? '' : new Safe('disabled')}>${t('Older')}</button></span></div>` : h`<div class="panel empty">${icon('activity')}<p>${t('No entries match these filters.')}</p></div>`}`;
+};
+
+/* ---------- settings ---------- */
+V.settings = function () {
+  var admin = isAdmin(), list = [['me', t('My settings'), '', 'user'], ['import', t('Excel import'), '', 'upload'], ['people', t('People'), '', 'users'], ['general', t('General'), '', 'settings']].concat(admin ? [['backup', t('Backup and recovery'), '', 'database-backup'], ['check', t('Installation check'), '', 'clipboard-check']] : [], [['keys', t('Keyboard shortcuts'), '', 'keyboard']]), tab = S.tab.settings || 'me';
+  return h`${pageHead(t('Settings'))}${tabs('settings', tab, list)}${({ me: meTab, import: importTab, people: peopleTab, backup: backupTab, general: generalTab, check: checkTab, keys: keysTab }[tab] || meTab)(admin)}`;
+};
+function prefSeg(key, list, cur) { return h`<div class="seg" role="group">${list.map(function (x) { return h`<button type="button" data-act="pref" data-key="${key}" data-value="${x[0]}" aria-pressed="${cur === x[0] ? 'true' : 'false'}">${x[2] ? icon(x[2]) : ''}${x[1]}</button>`; })}</div>`; }
+function meTab() {
+  var line = function (label, body, hint) { return h`<div class="setrow"><div><b>${label}</b>${hint ? h`<p class="small soft">${hint}</p>` : ''}</div>${body}</div>`; }, on = [['1', t('On')], ['', t('Off')]], p = S.prefs, mailOff = setting('EMAIL_NOTIFICATIONS', 'OFF') !== 'ON';
+  return h`<section class="panel"><div class="pad stack">
+    ${line(t('Language'), h`<div class="seg" role="group">${[['en', 'English'], ['he', 'עברית']].map(function (x) { return h`<button type="button" data-act="lang" data-value="${x[0]}" aria-pressed="${S.lang === x[0] ? 'true' : 'false'}">${x[1]}</button>`; })}</div>`)}
+    ${line(t('Appearance'), h`<div class="seg" role="group">${[['light', 'Light', 'sun'], ['dark', 'Dark', 'moon']].map(function (x) { return h`<button type="button" data-act="theme" data-value="${x[0]}" aria-pressed="${S.theme === x[0] ? 'true' : 'false'}">${icon(x[2])}${t(x[1])}</button>`; })}</div>`)}
+    ${line(t('Compact passenger lists'), prefSeg('compact', on, p.compact ? '1' : ''), t('More rows on the screen, fewer columns.'))}
+    ${line(t('Several Amadeus commands'), prefSeg('nmSep', [['line', t('One per line')], ['semi', t('Separated by ;')]], p.nmSep || 'line'))}
+    ${line(t('Amadeus commands in'), prefSeg('nmCase', [['upper', t('Capital letters')], ['lower', t('Small letters')]], p.nmCase || 'upper'))}
+    ${line(t('Notices by email'), prefSeg('email', on, p.email ? '1' : ''), mailOff ? t('An administrator has to switch email on under General first. Until then nothing is sent.') : t('Sent to {x}. Emails never contain passenger names.', { x: S.me.email }))}</div></section>`;
+}
+var WHY_TEXT = { LOCKED: 'handled by another agent', BOOKED: 'already booked', VERIFIED: 'name was verified', EDITED: 'edited by an agent' };
+function importTab() {
+  var c = S.importHist; if (!c || c.rev !== S.rev) { var rev = S.rev; call('import.history').then(function (r) { S.importHist = { rev: rev, rows: r }; if (S.route.name === 'settings') draw(); }).catch(function () { }); }
+  return h`${S.pend ? '' : S.imp ? importPreview() : h`<section class="panel pad"><div class="drop" id="drop">${icon('file-spreadsheet')}<b>${t('Choose the passenger workbook or drop it here')}</b><span class="soft">${t('An .xlsx file with a worksheet named {x}. You see every change before anything is saved.', { x: setting('SHEET_NAME', 'ENVISION2027') })}</span><button type="button" class="btn main" data-act="pickFile">${icon('upload')}${t('Choose a file')}</button></div></section>`}
+    ${S.imp ? '' : S.pend ? pendingTable() : pendingPanel()}
+    <section class="panel"><header><h2>${t('Previous imports')}</h2></header>${c && c.rows.length ? h`<div class="tbl"><table><thead><tr><th>${t('Time')}</th><th>${t('User')}</th><th>${t('File')}</th><th class="num">${t('Rows')}</th><th class="num">${t('Added')}</th><th class="num">${t('Changed')}</th><th class="num">${t('Unchanged')}</th><th class="num">${t('Not in the file')}</th></tr></thead><tbody>${c.rows.map(function (r) { return h`<tr><td class="nowrap">${fmtStamp(r.ts)}</td><td>${r.userName}</td><td class="ltr">${r.fileName}</td><td class="num">${r.rows}</td><td class="num">${r.added}</td><td class="num">${r.changed}</td><td class="num">${r.unchanged}</td><td class="num">${r.removed || 0}</td></tr>`; })}</tbody></table></div>` : h`<p class="pad muted">${c ? t('Nothing has been imported yet.') : t('Loading')}</p>`}</section>`;
+}
+function importPreview() {
+  var d = S.imp.plan, pick = S.imp.pick; if (!d) return h`<section class="panel pad stack s"><p>${t('Reading {x}', { x: S.imp.name })}</p><div class="skeleton"></div><div class="skeleton"></div></section>`;
+  var ticked = Object.keys(pick).reduce(function (n, k) { return n + pick[k].length; }, 0), moved = S.imp.moved || [], old = S.rev !== d.rev && d.rev < S.rev, fixed = d.corrections || [];
+  var warnText = { INVALID_DATE: 'Row {row}: "{value}" is not a date. The passenger is imported without it.', NO_NUMBER: 'Row {row}: {value} has no passenger number.', UNKNOWN_COUNTRY: 'Row {row}: "{value}" is not a country in the list.' };
+  return h`<section class="panel"><header><h2>${t('Preview')}: <span class="ltr">${d.fileName}</span></h2><span class="end row"><button type="button" class="btn" data-act="importCancel">${t('Cancel')}</button><button type="button" class="btn main" data-act="importApply" ${d.added.length || d.changed.length || d.missing.length ? '' : new Safe('disabled')}>${icon('check')}${d.added.length ? t('Import {n} new passengers', { n: d.added.length }) + (ticked ? ' ' + (ticked === 1 ? t('and 1 change') : t('and {n} changes', { n: ticked })) : '') : ticked ? (ticked === 1 ? t('Apply 1 change') : t('Apply {n} changes', { n: ticked })) : t('Record this file')}</button></span></header>
+    <div class="pad stack">
+      ${moved.length ? h`<div class="note">${icon('triangle-alert')}<div><b>${t('The data changed after your preview, so nothing was imported. This is the new preview.')}</b> ${t('Changed in the meantime')}: ${moved.map(function (m) { return m.fullName + ' (' + m.updatedBy + ')'; }).join(', ')}</div></div>` : old ? h`<div class="note blue">${icon('info')}<p>${t('Someone saved a change since this preview. If it touches this import, you will be asked to check a new preview.')}</p></div>` : ''}
+      <div class="legend" style="margin:0"><span><b>${d.rows}</b> ${t('passenger rows')}</span><span><b>${d.countries}</b> ${t('countries')}</span><span><b>${d.added.length}</b> ${t('new')}</span><span><b>${d.changed.length}</b> ${t('changed')}</span><span><b>${d.unchanged}</b> ${t('unchanged')}</span><span><b>${d.duplicates.length}</b> ${t('duplicates')}</span><span><b>${d.missing.length}</b> ${t('not in this file')}</span></div>
+      ${d.alreadyImported ? h`<div class="note blue">${icon('info')}<p>${t('This exact file was imported before.')}</p></div>` : ''}
+      ${fixed.length ? h`<div class="note ok">${icon('badge-check')}<div><b>${t('Approved corrections, applied automatically')}</b><ul>${fixed.map(function (c) { return h`<li>${ltr(c.from + ' → ' + c.to)} ${paxCount(c.n)}. ${t(c.note)}</li>`; })}</ul></div></div>` : ''}
+      ${d.gaps.dates || d.gaps.airport ? h`<div class="note">${icon('hourglass')}<div>${t('{a} passengers have no complete travel dates and {b} have no departure airport. They are imported with the status "Awaiting travel dates". No date or airport is guessed.', { a: d.gaps.dates, b: d.gaps.airport })} ${d.gaps.visa ? t('For {n} passengers the visa requirement is not stated.', { n: d.gaps.visa }) : ''} ${t(d.dayFirst ? 'Dates written as text are read as day/month/year.' : 'Dates written as text are read as month/day/year.')}</div></div>` : ''}
+      ${d.warnings.length ? h`<ul>${d.warnings.slice(0, 20).map(function (w) { return h`<li>${icon('triangle-alert')} ${t(warnText[w.code], w)}</li>`; })}</ul>` : ''}
+      ${d.changed.length ? h`<div><h3>${t('Changes to existing passengers')}</h3><p class="soft small">${t('Ticked values are taken from the new file. Protected values are not ticked: passengers who are booked, names that were verified, corrections made by hand, and groups of another agent. Agents, PNRs, tickets, statuses and internal notes are never touched. Old and new values are kept with the passenger.')}</p><div class="tbl"><table><thead><tr><th></th><th>${t('Passenger')}</th><th>${t('Field')}</th><th>${t('Now in the system')}</th><th>${t('In the new file')}</th></tr></thead><tbody>${d.changed.map(function (c) { return c.diffs.map(function (x) { return h`<tr><td><input type="checkbox" data-change="impPick" data-id="${c.id}" data-field="${x.field}" ${x.approved || (pick[c.id] || []).indexOf(x.field) >= 0 ? new Safe('checked') : ''} ${x.approved || x.why === 'LOCKED' ? new Safe('disabled') : ''} aria-label="${c.fullName} ${fieldText(x.field)}"></td><td>${c.no} ${c.fullName}${c.renamed ? h` <span class="tag">${t('new spelling')}</span>` : ''}</td><td>${fieldText(x.field)}</td><td class="wrapn">${valueText(x.field, x.current)}${x.why ? h` <span class="tag warn">${x.why === 'LOCKED' ? icon('lock') : ''}${x.why === 'LOCKED' ? t('handled by {name}', { name: c.owner }) : t(WHY_TEXT[x.why])}</span>` : ''}${x.approved ? h` <span class="tag ok">${t('approved correction')}</span>` : ''}</td><td class="wrapn">${valueText(x.field, x.incoming)}</td></tr>`; }); })}</tbody></table></div></div>` : ''}
+      ${d.missing.length ? h`<div><h3>${t('In the system but not in this file')}</h3><p class="soft small">${t('Nothing is deleted or cancelled. After the import you review them under Data quality.')}</p><p>${d.missing.map(function (x) { return x.no + ' ' + x.fullName + (x.booked ? ' (' + t('already booked') + ')' : ''); }).join(', ')}</p></div>` : ''}
+      ${d.headings.length ? h`<details><summary>${t('Totals in the workbook that do not match its rows')} (${d.headings.length})</summary><div class="tbl"><table><thead><tr><th>${t('Heading')}</th><th>${t('Typed in the heading')}</th><th>${t('Counted from the rows')}</th></tr></thead><tbody>${d.headings.map(function (x) { return h`<tr><td>${x.entity === 'Region' ? region(x.entityId) : country(x.entityId)}</td><td class="ltr">${x.listed}</td><td class="ltr">${x.actual}</td></tr>`; })}</tbody></table></div></details>` : ''}
+      ${d.duplicates.length ? h`<div><h3>${t('Duplicate rows, skipped')}</h3><ul>${d.duplicates.map(function (x) { return h`<li>${t('Row {a}: {name} already appears in row {b}', { a: x.row, name: x.fullName, b: x.firstRow })}</li>`; })}</ul></div>` : ''}
+      ${d.added.length ? h`<details ${d.added.length <= 12 ? new Safe('open') : ''}><summary>${t('New passengers')} (${d.added.length})</summary><div class="tbl" style="max-height:340px"><table><thead><tr><th class="num">${t('No.')}</th><th>${t('Passenger')}</th><th>${t('Country')}</th><th>${t('Airport')}</th><th>${t('Outbound')}</th><th>${t('Return')}</th></tr></thead><tbody>${d.added.map(function (p) { return h`<tr><td class="num">${p.no}</td><td>${p.fullName}</td><td>${country(p.country)}</td><td class="ltr">${p.airport}</td><td>${fmtDate(p.outboundDate)}</td><td>${fmtDate(p.returnDate)}</td></tr>`; })}</tbody></table></div></details>` : ''}
+    </div></section>`;
+}
+/* Update pending passengers: a worksheet that was completed outside the system. */
+function pendingPax() { return X.pax.filter(function (p) { return !p.bookingId && !p.ticketNumber && missingInfo(p); }); }
+function pendingPanel() {
+  var n = pendingPax().length; if (!X.pax.length) return '';
+  return h`<section class="panel"><header><h2>${t('Update Pending Passengers')}</h2></header><div class="pad stack"><p class="soft">${t('For the workbook {x}. Download it, fill in dates, airports and agents in the yellow cells, and choose the file here. You check and correct every row before anything is saved. Nobody is added, and empty cells change nothing.', { x: 'בצד לטיפול.xlsx' })}</p>
+    <div class="row"><button type="button" class="btn main" data-act="pendFile">${icon('upload')}${t('Choose the completed file')}</button><button type="button" class="btn" data-act="pendExport" ${n ? '' : new Safe('disabled')}>${icon('file-down')}${n ? t('Download the current list ({n})', { n: n }) : t('Nobody is waiting for details')}</button></div></div></section>`;
+}
+var PEND_STATE = { UNMATCHED: 'No passenger has this number', NAME: 'The number belongs to somebody else', REPEATED: 'This passenger appears twice in the file', LOCKED: 'Handled by {name}', BOOKED: 'Already booked. Change it in the system', ARCHIVED: 'Archived' };
+var PEND_FLAG = { BAD_DATE: '"{x}" is not a date', UNKNOWN_AIRPORT: 'Unknown airport code', OTHER_COUNTRY: '{x} is in another country', UNKNOWN_AGENT: 'No active agent named "{x}"', OTHER_AGENT: 'The group belongs to {x}. Use a transfer', SIMILAR: 'Similar name in the system: {x}' };
+/** What would be sent for one row, and what is wrong with it. Used by the table and by the button. */
+function pendingRow(r) {
+  var e = S.pend.edit[r.id] || {}, k = S.pend.pick[r.id] || {}, out = { fields: {}, held: [], err: '' };
+  if (r.state !== 'OK') return out;
+  ['outboundDate', 'returnDate', 'airport', 'note', 'agentId'].forEach(function (f) {
+    var v = String(e[f] || '').trim(); if (f === 'airport') v = v.toUpperCase();
+    if (!v || v === String(r.now[f] || '').trim()) return;
+    if (k[f]) out.fields[f] = v; else if (r.now[f] && f !== 'agentId') out.held.push({ id: r.id, field: f, value: v });
+  });
+  var a = out.fields.outboundDate || r.now.outboundDate, b = out.fields.returnDate || r.now.returnDate, air = out.fields.airport;
+  if (a && b && b < a) out.err = t('The return is before the departure.'); else if (air && !S.ref.airports[air]) out.err = t('Unknown airport code');
+  return out;
+}
+function pendingTable() {
+  var d = S.pend.plan; if (!d) return h`<section class="panel pad stack s"><p>${t('Reading {x}', { x: S.pend.name })}</p><div class="skeleton"></div><div class="skeleton"></div></section>`;
+  var rows = d.rows.map(function (r) { return { r: r, x: pendingRow(r) }; }), n = count(rows, function (y) { return Object.keys(y.x.fields).length; }), odd = rows.filter(function (y) { return y.r.state !== 'OK'; }), bad = count(rows, function (y) { return y.x.err; }), diff = count(rows, function (y) { return y.r.flags.length; }), held = rows.reduce(function (s, y) { return s + y.x.held.length; }, 0);
+  var agents = X.agents.filter(function (a) { return a.active; }).map(function (a) { return [a.id, a.name]; });
+  var cell = function (r, f, body) {
+    var fl = r.flags.filter(function (x) { return x.field === f && x.code !== 'DIFFERENT'; }), v = String((S.pend.edit[r.id] || {})[f] || '').trim(), now = String(r.now[f] || ''), ask = v && v !== now && (now || fl.some(function (x) { return x.code === 'OTHER_COUNTRY'; }) || r.flags.some(function (x) { return x.code === 'SIMILAR'; }));
+    return h`<td>${body}${ask && now ? h`<br><span class="small soft">${t('Now in the system: {x}', { x: valueText(f, now) })}</span>` : ''}${fl.map(function (x) { return h`<br><span class="small soft">${t(PEND_FLAG[x.code], { x: valueText(f, x.value) })}</span>`; })}${ask ? h`<label class="check small"><input type="checkbox" id="pk-${r.id}-${f}" data-change="pendPick" data-id="${r.id}" data-field="${f}" ${(S.pend.pick[r.id] || {})[f] ? new Safe('checked') : ''}>${now ? t('Replace') : t('Use this value')}</label>` : ''}</td>`;
+  };
+  var inp = function (r, f, type) { return h`<input class="inp" id="pe-${r.id}-${f}" type="${type}" data-change="pendEdit" data-id="${r.id}" data-field="${f}" value="${(S.pend.edit[r.id] || {})[f] || ''}" ${type === 'text' ? new Safe('dir="ltr" maxlength="3" list="airports" style="width:84px"') : new Safe('style="width:150px"')} aria-label="${r.fullName}: ${fieldText(f)}">`; };
+  return h`<section class="panel"><header><h2>${t('Update Pending Passengers')}: <span class="ltr">${d.fileName}</span></h2><span class="end row"><button type="button" class="btn" data-act="pendCancel">${t('Cancel')}</button><button type="button" class="btn main" data-act="pendCheck" ${(n || held) && !bad ? '' : new Safe('disabled')}>${icon('check')}${n === 1 ? t('Check 1 passenger') : t('Check {n} passengers', { n: n })}</button></span></header>
+    <div class="pad stack"><div class="legend" style="margin:0"><span><b>${d.rows.length}</b> ${t('rows in the file')}</span><span><b>${d.rows.length - odd.length}</b> ${t('found in the system')}</span><span><b>${n}</b> ${t('with new values')}</span><span><b>${odd.length}</b> ${t('cannot be used')}</span><span><b>${diff}</b> ${t('to look at')}</span></div>
+      ${!n && !held ? h`<div class="note blue">${icon('info')}<p>${t('No new values in this file yet. You can type them here, or complete the file and choose it again.')}</p></div>` : ''}
+      ${odd.length ? h`<div class="note">${icon('triangle-alert')}<div><b>${t('These rows are left out and need a look by hand')}</b><ul>${odd.map(function (y) { var r = y.r; return h`<li>${t('row {n}', { n: r.row })}: ${r.no} ${r.name}. ${t(PEND_STATE[r.state], { name: r.owner })}${r.hint ? h` (${r.state === 'NAME' ? r.hint : t('same name: number {n}', { n: r.hint })})` : ''}</li>`; })}</ul></div></div>` : ''}
+      <div class="tbl pend"><table><thead><tr><th class="num">${t('No.')}</th><th>${t('Passenger')}</th><th>${t('Outbound date')}</th><th>${t('Return date')}</th><th>${t('Departure airport')}</th><th>${t('Agent')}</th><th>${t('Requests')}</th></tr></thead><tbody>${rows.filter(function (y) { return y.r.state === 'OK'; }).map(function (y) { var r = y.r, e = S.pend.edit[r.id] || {};
+        return h`<tr class="${Object.keys(y.x.fields).length ? 'on' : ''}"><td class="num">${r.no}</td><td>${r.fullName}<br><span class="small muted">${country(r.country)}</span>${r.flags.filter(function (x) { return x.field === 'name'; }).map(function () { return h`<br><span class="tag warn">${t('In the file: {x}', { x: r.name })}</span>`; })}${y.x.err ? h`<br><span class="tag bad">${y.x.err}</span>` : ''}</td>${cell(r, 'outboundDate', inp(r, 'outboundDate', 'date'))}${cell(r, 'returnDate', inp(r, 'returnDate', 'date'))}${cell(r, 'airport', inp(r, 'airport', 'text'))}
+          ${cell(r, 'agentId', r.now.agentId ? agentTag(r.now.agentId) : h`<select class="inp auto" id="pe-${r.id}-agentId" data-change="pendEdit" data-id="${r.id}" data-field="agentId" aria-label="${r.fullName}: ${t('Agent')}">${options(agents, e.agentId || '', t('No agent'))}</select>`)}${cell(r, 'note', h`<textarea class="inp" id="pe-${r.id}-note" rows="1" data-change="pendEdit" data-id="${r.id}" data-field="note" style="min-width:180px" aria-label="${r.fullName}: ${t('Requests')}">${e.note || ''}</textarea>`)}</tr>`; })}</tbody></table></div>${airportList()}
+    </div></section>`;
+}
+function peopleTab(admin) {
+  return h`<section class="panel"><header><h2>${t('Who can open this system')}</h2>${admin ? h`<button type="button" class="btn s end" data-act="person" data-id="">${icon('user-plus')}${t('Add a person')}</button>` : ''}</header><div class="tbl"><table><thead><tr><th>${t('Name')}</th><th>${t('Google account')}</th><th>${t('Role')}</th><th>${t('Access')}</th><th></th></tr></thead><tbody>${X.agents.map(function (a) { return h`<tr><td>${agentTag(a.id)}</td><td class="ltr">${a.email || t('not set')}</td><td>${a.role === 'ADMIN' ? t('Administrator') : t('Agent')}</td><td>${a.active ? h`<span class="tag ok">${icon('check')}${t('Active')}</span>` : h`<span class="tag">${t('No access')}</span>`}</td><td class="num">${admin ? h`<button type="button" class="btn s" data-act="person" data-id="${a.id}">${t('Edit')}</button>` : ''}</td></tr>`; })}</tbody></table></div></section>
+    <div class="note blue">${icon('lock')}<p>${t('Access ends the moment a person is switched off. The sharing of the Google Sheet is adjusted at the same time when Google allows it.')}${admin ? '' : ' ' + t('Only an administrator can change this list.')}</p></div>`;
+}
+var BACKUP_KIND = { MANUAL: 'By hand', DAILY: 'Every night', BEFORE_IMPORT: 'Before an import', BEFORE_RESTORE: 'Before a restore', BEFORE_UPDATE: 'Before an update' };
+function backupTab() {
+  var c = S.backups; if (!c || c.rev !== S.rev) { var rev = S.rev; call('backup.list').then(function (r) { S.backups = { rev: rev, rows: r }; if (S.route.name === 'settings') draw(); }).catch(function () { }); }
+  var list = c ? c.rows.filter(function (b) { return b.state !== 'EXPIRED'; }) : [];
+  return h`<section class="panel"><header><h2>${t('Backups')}</h2><button type="button" class="btn main s end" data-act="backup">${icon('database-backup')}${t('Create a backup now')}</button></header>${list.length ? h`<div class="tbl"><table><thead><tr><th>${t('Time')}</th><th>${t('Created by')}</th><th>${t('Why')}</th><th>${t('File in Google Drive')}</th><th class="num">${t('Passengers')}</th><th></th></tr></thead><tbody>${list.map(function (b) { return h`<tr><td class="nowrap">${fmtDate(b.ts)} ${ltr(new Date(b.ts).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }))}</td><td class="nowrap">${b.by}</td><td>${t(BACKUP_KIND[b.kind] || b.kind)}${b.kind === 'MANUAL' && b.reason ? h`<br><span class="small soft">${b.reason}</span>` : ''}</td><td class="ltr"><a href="${b.url}" target="_blank" rel="noopener">${b.name}</a>${b.state === 'DELETE_BY_HAND' ? h` <span class="tag warn">${t('expired, delete by hand')}</span>` : ''}</td><td class="num">${b.counts ? b.counts.Passengers : ''}</td><td class="num"><button type="button" class="btn s" data-act="restore" data-id="${b.id}">${icon('eye')}${t('Preview and restore')}</button></td></tr>`; })}</tbody></table></div>` : h`<p class="pad muted">${c ? t('No backups yet.') : t('Loading')}</p>`}</section>
+    <div class="note blue">${icon('info')}<p>${t('A backup is a private Google Sheet, shared only with administrators. One is made automatically before every import that changes data, before a restore and before an update. Restoring replaces passengers, groups, bookings, flights, issues and tasks. People, settings and the activity log stay as they are.')}</p></div>`;
+}
+var CHECK_LINE = { TABLES: ['Worksheets and columns', 'Everything is in place.', 'Run "Set up or update the database" from the menu of the Google Sheet.'], VERSION: ['Application and database version', '', 'Run "Set up or update the database" from the menu of the Google Sheet.'], PENDING: ['No unfinished change', 'Every change was written completely.', 'A change is being completed. Reload in a minute.'],
+  IDENTITY: ['Google recognises you as', '', ''], MODE: ['How the application runs', 'As its owner. Agents cannot open the Google Sheet; this is the safest way.', 'With the permissions of each visitor. Agents are editors of the Google Sheet and could change cells by hand. If all accounts belong to one Google Workspace, the README explains the safer way.'], AGENTS: ['Authorised people', '', 'Add the second agent under People.'],
+  SHARING: ['Who can open the Google Sheet', 'Nobody except authorised people.', 'Somebody who is not on the list can open the Google Sheet. Remove the sharing: {x}'], PROTECTION: ['Worksheets are protected', 'Direct edits are blocked or need a confirmation.', 'Run "Set up or update the database" again.'], BACKUP: ['Last backup', '', 'The last backup is older than a week, or there is none.'], DAILY: ['Backup every night', 'Switched on.', 'Switched off. You can switch it on under General.'],
+  EMAIL: ['Notices by email', '', ''], DATA: ['Data check', 'Passengers, groups, PNRs, tickets and the activity log fit together.', '{x} points need attention. They are listed below.'] };
+function checkTab() {
+  var c = S.check; if (!c) { S.check = { busy: 1 }; call('system.check').then(function (r) { S.check = r; draw(); }).catch(function (e) { S.check = { error: serverText(e) }; draw(); }); c = S.check; }
+  if (c.busy) return h`<section class="panel pad stack s"><p>${t('Checking the installation')}</p><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></section>`;
+  if (c.error) return h`<section class="panel empty">${icon('octagon-alert')}<p>${c.error}</p><button type="button" class="btn" data-act="recheck">${t('Check again')}</button></section>`;
+  var bad = count(c.checks, function (x) { return x.state === 'FAIL'; }), show = function (x) { return x.key === 'BACKUP' && x.value ? fmtDate(x.value) + ' ' + new Date(x.value).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : x.key === 'MODE' || x.key === 'DATA' || x.key === 'TABLES' || x.key === 'SHARING' ? '' : x.value; };
+  return h`<section class="panel"><header><h2>${bad ? t('{n} points must be fixed', { n: bad }) : t('Everything essential is in place')}</h2><button type="button" class="btn s end" data-act="recheck">${icon('refresh-cw')}${t('Check again')}</button></header><ul class="checks">${c.checks.map(function (x) { var l = CHECK_LINE[x.key], text = l[x.state === 'OK' ? 1 : 2]; return h`<li class="${x.state}">${icon(x.state === 'OK' ? 'circle-check' : x.state === 'WARN' ? 'triangle-alert' : 'octagon-alert')}<div><b>${t(l[0])}</b> ${show(x) ? ltr(show(x)) : ''}${text ? h`<p class="soft">${t(text, { x: x.value })}</p>` : ''}</div></li>`; })}</ul></section>
+    ${c.integrity.problems.length ? h`<section class="panel"><header><h2>${t('Data check')}</h2></header><div class="tbl"><table><tbody>${c.integrity.problems.map(function (p) { var x = one('Passengers', p.id), g = one('TravelGroups', p.id); return h`<tr><td class="nowrap">${x ? h`<button type="button" class="linkish" data-act="pax" data-id="${x.id}">${x.fullName}</button>` : g ? h`<button type="button" class="linkish" data-act="openGroup" data-id="${g.id}">${groupName(g)}</button>` : ltr(p.id)}</td><td>${serverText({ message: p.text })}</td></tr>`; })}</tbody></table></div></section>` : ''}
+    <p class="small soft">${t('Checked {n} passengers, {g} groups, {b} bookings and {l} entries of the activity log.', { n: c.integrity.counts.Passengers, g: c.integrity.counts.TravelGroups, b: c.integrity.counts.Bookings, l: c.integrity.logEntries })}</p>`;
+}
+function generalTab(admin) {
+  var rows = [['DEFAULT_CURRENCY', 'Currency offered first in new bookings', 'USD'], ['POLL_SECONDS', 'Seconds between update checks (5 to 120)', '10'], ['DEADLINE_WARN_DAYS', 'Mark a ticketing deadline as urgent this many days ahead', '3'], ['PASSPORT_MIN_MONTHS', 'Months a passport must be valid after the return date', '6'], ['SHEET_NAME', 'Worksheet name in the Excel file', 'ENVISION2027'], ['BACKUP_KEEP', 'Number of backup files to keep (5 to 90)', '20'], ['DAILY_BACKUP', 'Backup every night', 'OFF', 1], ['EMAIL_NOTIFICATIONS', 'Agents may choose to get notices by email', 'OFF', 1]];
+  return h`<section class="panel"><header><h2>${t('For everyone')}</h2></header><div class="pad stack">${rows.map(function (r) { var s = one('Settings', r[0]) || { value: r[2], version: 0 };
+    return h`<form class="setrow" data-form="setting" data-key="${r[0]}" data-version="${s.version}"><label for="set-${r[0]}">${t(r[1])}</label><span class="row">${r[3] ? h`<select class="inp" name="value" id="set-${r[0]}" ${admin ? '' : new Safe('disabled')}>${options([['ON', t('On')], ['OFF', t('Off')]], s.value)}</select>` : h`<input class="inp" name="value" id="set-${r[0]}" value="${s.value}" dir="ltr" ${admin ? '' : new Safe('disabled')}>`}${admin ? h`<button class="btn">${t('Save')}</button>` : ''}</span></form>`; })}${admin ? '' : h`<p class="muted">${t('Only an administrator can change these values.')}</p>`}</div></section>`;
+}
+var KEYS = [['/', 'Search everything'], ['g d', 'Destinations'], ['g m', 'My work'], ['g c', 'Calendar'], ['g p', 'Passengers'], ['g n', 'Amadeus'], ['g o', 'Overview'], ['g t', 'All travel groups'], ['g k', 'Board'], ['g b', 'Bookings and PNRs'], ['g q', 'Data quality'], ['g r', 'Reports'], ['j k', 'Next or previous group card'], ['Enter', 'Open or close the group card'], ['a', 'Assign the group to me'], ['p', 'Add PNR'], ['c', 'Copy NM1 commands'], ['e', 'Enter ticket numbers'], ['n', 'Add note'], ['[', 'Fold the menu'], ['?', 'Keyboard shortcuts'], ['Esc', 'Close a window']];
+var GO = { d: 'destinations', m: 'mywork', c: 'calendar', p: 'passengers', n: 'amadeus', o: 'dashboard', t: 'groups', k: 'kanban', b: 'bookings', q: 'quality', r: 'reports', l: 'log', s: 'settings' };
+var CARD_KEYS = { a: 'mine', p: 'addPnr', c: 'nmGroup', e: 'tickets', n: 'note' };
+function keysTab() { return h`<section class="panel pad"><dl class="kv keys">${KEYS.map(function (k) { return h`<dt dir="ltr">${k[0].split(' ').map(function (x) { return h`<kbd>${x}</kbd> `; })}</dt><dd>${t(k[1])}</dd>`; })}</dl></section>`; }
+</script>

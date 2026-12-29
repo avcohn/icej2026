@@ -1,0 +1,113 @@
+<script>
+'use strict';
+/**
+ * Start.html - the page frame, redrawing, keyboard, drag and drop, and the first call to the server.
+ */
+/* ================= 9. Start ================= */
+function frame() {
+  document.documentElement.lang = S.lang; document.documentElement.dir = S.lang === 'he' ? 'rtl' : 'ltr'; document.documentElement.dataset.theme = S.theme;
+  $('#app').className = 'app' + (S.prefs.sidebar === 'closed' ? ' slim' : '');
+  $('#app').innerHTML = h`<aside class="side"><div class="brand"><div><b>${setting('PROJECT_NAME', 'ICEJ ENVISION 2027')}</b><span>${setting('ORGANISATION', 'Amsalem Tours & Travel')}</span></div><button type="button" class="fold only-l" data-act="sidebar"></button></div><nav class="nav" aria-label="${t('Main menu')}"></nav></aside>
+    <div class="scrim" data-act="menu"></div><div class="deck"><div class="top"><button type="button" class="btn quiet icon only-s" data-act="menu" aria-label="${t('Menu')}">${icon('menu')}</button><button type="button" class="searchbtn" data-act="search">${icon('search')}<span>${t('Search passenger, PNR or airport')}</span><kbd>/</kbd></button><span class="live" role="status"><i></i><span></span></span>
+      <button type="button" class="btn quiet icon bell" data-act="bell" aria-label="${t('Notices')}">${icon('bell')}</button><button type="button" class="btn quiet s" data-act="lang" lang="${S.lang === 'he' ? 'en' : 'he'}">${S.lang === 'he' ? 'English' : 'עברית'}</button><button type="button" class="btn quiet icon only-l" data-act="theme" aria-label="${t('Light or dark')}">${icon(S.theme === 'dark' ? 'sun' : 'moon')}</button><span class="who only-l" title="${S.me.email}">${avatar(S.me.name, agentIndex(S.me.id))}<b>${first(S.me.name)}</b></span></div>
+      <div id="offline" class="offline" role="alert" hidden>${icon('wifi-off')}<span>${t('No connection. You can read, but changes are not saved until the connection is back. The screen tries again by itself.')}</span></div>
+      <main class="view" id="view" tabindex="-1"></main></div>`.s;
+  // The file picker lives outside the screen, so a live update cannot replace it while its window is open.
+  if (!$('#impFile')) document.body.insertAdjacentHTML('beforeend', '<input type="file" id="impFile" data-change="importFile" accept=".xlsx" hidden><input type="file" id="pendFile" data-change="pendingFile" accept=".xlsx" hidden>');
+  setSync(S.sync); chrome_();
+}
+/** Menu, its counters and the bell. */
+function chrome_() {
+  var mine = X.tasks.filter(function (x) { return x.agentId === S.me.id; }), hot = count(mine, function (x) { return x.priority === 'URGENT' || (x.dueDate && daysTo(x.dueDate) <= 0); }), hard = count(X.issues, function (i) { return i.severity === 'HIGH'; }), at = { group: 'destinations', airport: 'destinations' }[S.route.name] || S.route.name, inMore = NAV_MORE.some(function (n) { return n[0] === at; }), more = !!S.tab.more || inMore, slim = S.prefs.sidebar === 'closed';
+  var item = function (n) { var c = n[0] === 'mywork' ? mine.length : n[0] === 'quality' ? hard : 0; return h`<button type="button" data-act="nav" data-to="${n[0]}" title="${slim ? t(n[1]) : ''}" ${n[0] === at ? new Safe('aria-current="page"') : ''}>${icon(n[2])}<span>${t(n[1])}</span>${c ? h`<span class="count ${n[0] === 'mywork' && hot ? 'hot' : ''}">${c}</span>` : ''}</button>`; };
+  $('.nav').innerHTML = h`${NAV.map(item)}<button type="button" class="moreb" data-act="more_" aria-expanded="${more ? 'true' : 'false'}" title="${slim ? t('More') : ''}">${icon(more ? 'chevron-up' : 'chevron-down')}<span>${t('More')}</span></button>${more ? NAV_MORE.map(item) : ''}`.s;
+  var fold = $('.fold'); if (fold) { fold.innerHTML = icon(slim ? 'panel-left-open' : 'panel-left-close', 'flip').s; fold.setAttribute('aria-label', slim ? t('Unfold the menu') : t('Fold the menu')); }
+  var b = $('.bell'), n = unread().length, i = $('i', b); if (i) i.remove(); if (n) b.insertAdjacentHTML('beforeend', '<i>' + n + '</i>'); b.setAttribute('aria-label', n ? t('Notices, {n} unread', { n: n }) : t('Notices'));
+}
+/** Redraws the current screen and puts back scroll position, focus and half-typed text. */
+function draw() {
+  if (S.drag) { S.late = true; return; }
+  var v = $('#view'); if (!v || !V[S.route.name]) return;
+  var a = document.activeElement, focus = a && a.id && v.contains(a) ? { id: a.id, s: a.selectionStart, e: a.selectionEnd } : null, top = v.scrollTop;
+  var keep = $$('[data-dirty]', v).filter(function (x) { return x.id; }).map(function (x) { return { id: x.id, v: x.type === 'checkbox' ? x.checked : x.value, ver: x.dataset.version, fv: x.form && x.form.dataset.version }; }), scr = $$('[id]', v).filter(function (x) { return x.scrollTop || x.scrollLeft; }).map(function (x) { return [x.id, x.scrollLeft, x.scrollTop]; });
+  v.innerHTML = '<div class="wrap">' + put(V[S.route.name]()) + '</div>';
+  keep.forEach(function (k) { var x = document.getElementById(k.id); if (!x) return; if (x.type === 'checkbox') x.checked = k.v; else x.value = k.v; x.dataset.dirty = 1; if (k.ver) x.dataset.version = k.ver; if (k.fv && x.form) x.form.dataset.version = k.fv; });
+  scr.forEach(function (s) { var x = document.getElementById(s[0]); if (x) { x.scrollLeft = s[1]; x.scrollTop = s[2]; } }); v.scrollTop = top;
+  if (focus) { var f = document.getElementById(focus.id); if (f) { f.focus({ preventScroll: true }); try { if (focus.s !== null) f.setSelectionRange(focus.s, focus.e); } catch (e) { /* not a text field */ } } }
+  chrome_(); mountMap(); mountChart(); if (S.cur) { var cur = document.getElementById('gc-' + S.cur); if (cur) cur.classList.add('cur'); }
+}
+function go(name, id, silent) {
+  S.route = { name: name, id: id }; $('.app').classList.remove('nav-open'); var p = $('.pop'); if (p) p.remove(); if (name === 'group') visited(id);
+  var v = $('#view'); v.innerHTML = ''; draw(); v.scrollTop = 0;
+  if (!silent) { v.focus({ preventScroll: true }); try { google.script.history.push({ name: name, id: id }); } catch (e) { /* not inside Google */ } }
+}
+function denied(e) { $('#app').hidden = true; clearTimeout(pollTimer); $$('dialog[open]').forEach(function (d) { d.close(); }); S.T = {}; S.log = []; var b = $('#boot'); b.hidden = false; b.innerHTML = h`<div class="panel pad" style="max-width:420px"><h1>${t(e.code === 'DENIED' || e.code === 'NO_IDENTITY' ? 'You do not have access' : 'The flight desk could not open')}</h1><p style="margin-top:8px">${serverText(e)}</p></div>`.s; }
+
+function boot(again) {
+  var epoch = ++S.epoch;
+  return call('bootstrap').then(function (d) {
+    if (epoch !== S.epoch) return; // a newer reload is on its way
+    S.me = d.me; S.rev = d.rev; S.T = {}; S.log = d.log; S.ref = d.reference; S.expected = d.expected || [];
+    if (!again) { S.prefs = d.me.prefs || {}; S.lang = S.prefs.lang || 'en'; S.theme = S.prefs.theme || 'light'; var keep = S.prefs.filters || {}; Object.assign(S.f, keep.f); Object.assign(S.tab, keep.tab); }
+    merge(d.tables); reindex(); frame(); $('#boot').hidden = true; $('#app').hidden = false; draw(); setSync('ok'); schedule();
+  }).catch(function (e) { if (again && ['DENIED', 'NEEDS_UPDATE', 'NO_IDENTITY'].indexOf(e.code) < 0) { setSync('off'); schedule(); } else denied(e); });
+}
+window.addEventListener('offline', function () { if (S.me) setSync('off'); });
+window.addEventListener('online', function () { if (S.me) { failures = 0; poll(true); } });
+/* Do not lose a form that is half filled in. */
+window.addEventListener('beforeunload', function (e) { if (S.sync === 'busy') e.preventDefault(); });
+
+document.addEventListener('click', function (e) {
+  var el = e.target.closest('[data-act]'), pop = $('.pop');
+  if (pop && !pop.contains(e.target) && !(el && el.dataset.act === 'bell')) pop.remove();
+  if (!el || el.disabled) return; var fn = A[el.dataset.act]; if (!fn) return;
+  if (el.dataset.close && el.closest('dialog')) el.closest('dialog').close(); else if (['group', 'groupBook', 'openGroup', 'dest'].indexOf(el.dataset.act) >= 0 && el.closest('dialog')) el.closest('dialog').close();
+  fn(el, e);
+});
+/** A card on the board was dropped: the same as choosing the status on the card, with the same rules. */
+function moveCard(g, status) {
+  if (g.handling === status) return;
+  if (status === 'UNASSIGNED') return ownership(g) === 'MINE' ? release(g) : askTransfer(g);
+  if (status === 'HANDLED' && waits(g)) return toast(t('These passengers still wait for dates or an airport.'), 'bad');
+  if (status === 'ASSIGNED' && ownership(g) === 'FREE') return A.mine({ dataset: { id: g.id } });
+  needMine(g.id, function (n) { setHandling(n, status); });
+}
+document.addEventListener('change', function (e) { var k = e.target.dataset && e.target.dataset.change; if (k && C[k]) C[k](e.target, e); });
+document.addEventListener('input', function (e) { var d = e.target.dataset; if (!d) return; if (d.input && C[d.input]) return C[d.input](e.target, e); if (!d.change && e.target.id && e.target.closest('#view')) d.dirty = 1; });
+document.addEventListener('submit', function (e) {
+  var f = e.target; if (!f.dataset.form) return; e.preventDefault(); if (f.dataset.busy) return;
+  var p = F[f.dataset.form](f); if (p && p.then) { f.dataset.busy = 1; p.catch(function () { }).then(function () { delete f.dataset.busy; }); }
+});
+/* Kanban: dragging a card is the same as changing its status. */
+document.addEventListener('dragstart', function (e) { var c = e.target.closest && e.target.closest('[data-gid]'); if (!c) return; S.drag = c.dataset.gid; c.classList.add('moving'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', S.drag); });
+document.addEventListener('dragover', function (e) {
+  var col = e.target.closest && e.target.closest('[data-col]'), drop = e.target.closest && e.target.closest('#drop'); if (drop) { e.preventDefault(); drop.classList.add('over'); return; }
+  if (!S.drag) return; $$('.kcol.over').forEach(function (x) { if (x !== col) x.classList.remove('over'); }); if (col) { e.preventDefault(); col.classList.add('over'); }
+  var kan = $('#kan'), b = kan.getBoundingClientRect(); if (e.clientX > b.right - 60) kan.scrollLeft += 14; else if (e.clientX < b.left + 60) kan.scrollLeft -= 14;
+});
+document.addEventListener('drop', function (e) { var drop = e.target.closest && e.target.closest('#drop'); if (drop) { e.preventDefault(); return readFile(e.dataTransfer.files[0]); } var col = e.target.closest && e.target.closest('[data-col]'), id = S.drag; if (!col || !id) return; e.preventDefault(); S.drag = null; draw(); moveCard(one('TravelGroups', id), col.dataset.col); });
+document.addEventListener('dragend', function () { S.drag = null; $$('.kcol.over,.moving').forEach(function (x) { x.classList.remove('over', 'moving'); }); if (S.late) { S.late = false; draw(); } });
+var chord = 0;
+document.addEventListener('keydown', function (e) {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (S.me && !$('dialog[open]')) searchDialog(); return; }
+  var a = document.activeElement; if (e.ctrlKey || e.metaKey || e.altKey || !S.me || (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) || $('dialog[open]')) return;
+  if (a && a.getAttribute('role') === 'button' && a.dataset.act && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); return A[a.dataset.act](a, e); }
+  if (e.key === 'Escape') { var p = $('.pop'); if (p) p.remove(); return; }
+  if (e.code === 'BracketLeft') return A.sidebar();
+  if (e.code === 'Slash' && !e.shiftKey) { e.preventDefault(); return searchDialog(); } if (e.key === '?') { S.tab.settings = 'keys'; return go('settings'); }
+  var letter = /^Key([A-Z])$/.exec(e.code || ''), k = letter ? letter[1].toLowerCase() : ''; // physical key, so it also works on a Hebrew keyboard
+  if (Date.now() - chord < 1200 && GO[k]) { chord = 0; return go(GO[k]); }
+  chord = k === 'g' ? Date.now() : 0; if (chord) return;
+  // On a list of group cards: j and k move, letters act on the marked card.
+  var cards = $$('.gc[data-group]'), cur = $('.gc.cur') || (cards.length === 1 ? cards[0] : null); if (!cards.length) return;
+  if (k === 'j' || k === 'k') { var i = cards.indexOf($('.gc.cur')), n = cards[Math.max(0, Math.min(cards.length - 1, i < 0 ? 0 : i + (k === 'j' ? 1 : -1)))]; S.cur = n.dataset.group; cards.forEach(function (c) { c.classList.toggle('cur', c === n); }); n.scrollIntoView({ block: 'nearest' }); return; }
+  if (!cur || (a && a.tagName === 'BUTTON')) return; var el = { dataset: { id: cur.dataset.group }, closest: function () { return null; } };
+  if (e.key === 'Enter' && $('.gc-x', cur)) { e.preventDefault(); return A.toggle(el); }
+  if (CARD_KEYS[k]) { e.preventDefault(); A[CARD_KEYS[k]](el); }
+});
+document.addEventListener('visibilitychange', function () { if (!S.me) return; if (document.hidden) clearTimeout(pollTimer); else poll(true); });
+window.addEventListener('resize', function () { if (S.mapPlace && $('.map svg.world')) S.mapPlace(); });
+setInterval(function () { if (S.me && !document.hidden && $('.map') && !$('.map').matches(':hover')) draw(); }, 300000); // the sunset line moves
+try { google.script.history.setChangeHandler(function (e) { if (e.state && e.state.name) go(e.state.name, e.state.id, true); }); } catch (e) { /* not inside Google */ }
+boot();
+</script>

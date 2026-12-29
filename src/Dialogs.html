@@ -1,0 +1,613 @@
+<script>
+'use strict';
+/**
+ * Dialogs.html - windows, and what happens when somebody presses a button (A), changes a field (C) or sends a form (F).
+ */
+/* ================= 6. Dialogs ================= */
+/** Opens a window. onSubmit receives the form data and returns a promise; the window closes when it succeeds. */
+function modal(o) {
+  var d = document.createElement('dialog'); d.className = (o.drawer ? 'drawer' : 'modal') + (o.wide ? ' wide' : ''); d.setAttribute('aria-label', o.title);
+  d.innerHTML = h`<form novalidate><div class="dhead"><h2>${o.title}</h2><button type="button" class="btn quiet icon s" data-act="close" aria-label="${t('Close')}">${icon('x')}</button></div><div class="dbody">${o.body}</div>${o.submit || o.foot ? h`<div class="dfoot"><span class="err start" role="alert"></span>${o.foot || ''}<button type="button" class="btn" data-act="close">${o.cancel || t(o.submit ? 'Cancel' : 'Close')}</button>${o.submit ? h`<button class="btn ${o.danger ? 'danger' : 'main'}">${o.submit}</button>` : ''}</div>` : ''}</form>`.s;
+  $('#layer').appendChild(d);
+  d.addEventListener('close', function () { d.remove(); if (o.onClose) o.onClose(); });
+  d.addEventListener('pointerdown', function (e) { d._down = e.target; }); d.addEventListener('click', function (e) { if (e.target === d && d._down === d && !o.submit) d.close(); });
+  var form = $('form', d);
+  form.addEventListener('submit', function (e) {
+    e.preventDefault(); if (!o.onSubmit || form.dataset.busy) return;
+    var err = $('.err', d); if (err) err.textContent = '';
+    var bad = $$('[required]', form).filter(function (x) { return !String(x.value).trim(); })[0];
+    if (bad) { if (err) err.textContent = t('Fill in: {x}', { x: ($('span', bad.closest('.field')) || {}).textContent || '' }); bad.focus(); return; }
+    var p; try { p = o.onSubmit(form, d); } catch (x) { if (err) err.textContent = x.message; return; }
+    if (!p || !p.then) { if (p !== false) d.close(); return; }
+    form.dataset.busy = '1'; $$('.dfoot .btn', d).forEach(function (b) { b.disabled = true; });
+    p.then(function () { d.close(); }, function (x) { if (x.code === 'KEPT') return d.close(); delete form.dataset.busy; $$('.dfoot .btn', d).forEach(function (b) { b.disabled = false; }); if (err) err.textContent = x.code === 'STAY' ? '' : serverText(x); });
+  });
+  d.showModal();
+  var f = $('[autofocus]', d) || $('.dbody input:not([type=checkbox]):not([type=radio]), .dbody select, .dbody textarea', d); if (f && !o.drawer) f.focus();
+  return d;
+}
+function val(form, name) { var e = form.elements[name]; return e ? String(e.value).trim() : ''; }
+function field(label, name, value, o) {
+  o = o || {};
+  return h`<label class="field ${o.cls || ''}"><span>${label}</span>${o.area ? h`<textarea name="${name}" ${o.req ? new Safe('required') : ''}>${value}</textarea>` : o.opts ? h`<select name="${name}">${options(o.opts, value, o.blank)}</select>` : h`<input name="${name}" type="${o.type || 'text'}" value="${value}" ${o.req ? new Safe('required') : ''} ${o.ltr ? new Safe('dir="ltr"') : ''} ${o.list ? h`list="${o.list}"` : ''} ${o.step ? h`step="${o.step}" min="0"` : ''} ${o.max ? h`maxlength="${o.max}"` : ''} autocomplete="off" placeholder="${o.ph || ''}">`}${o.hint ? h`<small>${o.hint}</small>` : ''}</label>`;
+}
+function airportList() { return h`<datalist id="airports">${Object.keys(S.ref.airports).map(function (c) { return h`<option value="${c}">${S.ref.airports[c][0]}</option>`; })}</datalist>`; }
+function toast(text, kind, link) {
+  var box = $('#toasts'), el = document.createElement('div'); el.className = 'toast ' + (kind || '');
+  el.innerHTML = h`${icon(kind === 'bad' ? 'octagon-alert' : kind === 'news' ? 'bell' : 'circle-check')}<span>${text}</span>${link ? h`<button type="button" data-act="${link.act}" data-id="${link.id}">${link.text}</button>` : ''}`.s;
+  box.appendChild(el); while (box.children.length > 4) box.firstChild.remove();
+  // Lifts the messages above any open window.
+  try { if (box.matches(':popover-open')) box.hidePopover(); box.showPopover(); } catch (e) { /* older browser: messages stay below windows */ }
+  setTimeout(function () { el.remove(); }, kind === 'bad' ? 9000 : kind === 'news' ? 8000 : 3500);
+}
+
+function conflictDialog(action, data, opt, e, before) {
+  var cur = e.data.current, mine = data.fields || {};
+  if (!data.fields) ['handling', 'agentId', 'ticketNumber', 'lastName', 'firstName', 'middleNames'].forEach(function (k) { var src = data.items ? data.items.filter(function (i) { return i.id === cur.id; })[0] || {} : data; if (src[k] !== undefined) mine[k] = src[k]; });
+  var keys = uniq(Object.keys(mine).filter(function (k) { return cur[k] !== undefined && String(cur[k]) !== String(mine[k]); }).concat(before ? Object.keys(cur).filter(function (k) { return FIELD_TEXT[k] && String(before[k]) !== String(cur[k]); }) : []));
+  return new Promise(function (resolve, reject) {
+    var again = false;
+    modal({ title: t('{name} changed this first', { name: cur.updatedBy }), submit: t('Save mine anyway'), cancel: t('Keep the current version'), danger: true,
+      body: h`<p>${t('This record was updated {when}. Nothing was overwritten. Compare the values and decide.', { when: fmtStamp(cur.updatedAt) })}</p>${keys.length ? h`<div class="tbl"><table><thead><tr><th>${t('Field')}</th><th>${t('Now in the system')}</th><th>${t('Your value')}</th></tr></thead><tbody>${keys.map(function (k) { return h`<tr><td>${fieldText(k)}</td><td>${valueText(k, cur[k])}</td><td>${mine[k] === undefined ? h`<span class="muted">${t('not changed')}</span>` : valueText(k, mine[k])}</td></tr>`; })}</tbody></table></div>` : ''}`,
+      onSubmit: function () {
+        again = true; if (data.id === cur.id) data.version = cur.version;
+        (data.items || []).concat(data.sources || []).forEach(function (i) { if (i.id === cur.id) i.version = cur.version; });
+        return change(action, data, opt).then(resolve, function (x) { reject(x); throw x; });
+      },
+      onClose: function () {
+        if (again) return;
+        if (opt.form) { $$('[id]', opt.form).forEach(function (x) { var now = document.getElementById(x.id); if (now) delete now.dataset.dirty; }); draw(); }
+        reject({ code: 'KEPT', message: t('Their version was kept.') });
+      } });
+  });
+}
+
+/* ---------- a colleague's group ---------- */
+/** The server refused the change because somebody else owns the group. Nothing was saved; the person decides what to do. */
+function ownerDialog(action, data, opt, e) {
+  var g = one('TravelGroups', e.data.groupId), admin = e.data.mayOverride;
+  return new Promise(function (resolve, reject) {
+    var done = false;
+    modal({ title: t('{name} is handling this group', { name: e.data.owner }), submit: admin ? t('Save as administrator') : t('Request transfer'), danger: admin,
+      body: h`<p><b>${groupName(g)}</b></p><p>${t('Only the agent of a group changes it. Nothing was saved.')}</p>${admin ? h`<p>${t('As administrator you may step in. Your reason is written to the activity log, and {name} is told.', { name: first(e.data.owner) })}</p>${field(t('Reason'), 'reason', '', { req: 1, max: 300 })}` : field(t('Message to {name}', { name: first(e.data.owner) }), 'reason', '', { max: 300 })}`,
+      onSubmit: function (f) {
+        done = true;
+        if (admin) return change(action, Object.assign({}, data, { _override: { reason: val(f, 'reason') } }), opt).then(resolve, function (x) { done = false; throw x; });
+        return change('group.requestTransfer', { id: g.id, version: one('TravelGroups', g.id).version, note: val(f, 'reason') }, { silent: true, done: t('Request sent') }).then(function () { reject({ code: 'STAY' }); }, function (x) { done = false; throw x; });
+      },
+      onClose: function () { if (!done) reject({ code: 'STAY' }); } });
+  });
+}
+/** Runs fn when the group is mine. A free group is taken first; a colleague's group explains itself. */
+function needMine(gid, fn) {
+  var g = one('TravelGroups', gid), own = ownership(g);
+  if (own === 'MINE') return fn(g);
+  if (own === 'FREE') return change('group.assign', { id: g.id, version: g.version, agentId: S.me.id, confirm: true }, { done: t('Assigned to you') }).then(function () { fn(one('TravelGroups', gid)); }).catch(function () { });
+  if (isAdmin()) return fn(g); // the server asks for the reason when the change is saved
+  askTransfer(g);
+}
+function askTransfer(g) {
+  var o = one('Agents', g.agentId) || {};
+  modal({ title: t('{name} is handling this group', { name: o.name }), submit: t('Request transfer'), body: h`<p><b>${groupName(g)}</b></p><p>${t('{name} gets a notice and decides. Until then nothing changes.', { name: first(o.name) })}</p>${field(t('Message to {name}', { name: first(o.name) }), 'note', '', { max: 300 })}`,
+    onSubmit: function (f) { return change('group.requestTransfer', { id: g.id, version: g.version, note: val(f, 'note') }, { silent: true, done: t('Request sent') }); } });
+}
+function stepInDialog(g) {
+  var o = one('Agents', g.agentId) || {};
+  modal({ title: t('Take over from {name}?', { name: o.name }), submit: t('Take over'), danger: true, body: h`<p><b>${groupName(g)}</b></p><p>${t('The group becomes yours at once. Your reason is written to the activity log, and {name} is told.', { name: first(o.name) })}</p>${field(t('Reason'), 'reason', '', { req: 1, max: 300 })}`,
+    onSubmit: function (f) { return change('group.assign', { id: g.id, version: g.version, agentId: S.me.id, confirm: true, _override: { reason: val(f, 'reason') } }, { silent: true, done: t('Assigned to you') }); } });
+}
+function assignDialog(g) {
+  modal({ title: g.agentId ? t('Transfer {x}', { x: groupName(g) }) : groupName(g), submit: g.agentId ? t('Transfer') : t('Assign'),
+    body: h`<fieldset class="stack s" style="border:0;padding:0;margin:0"><legend class="soft" style="margin-bottom:8px">${g.agentId ? t('Now with {name}. Hand over to:', { name: one('Agents', g.agentId).name }) : t('Who will handle this group?')}</legend>${X.agents.filter(function (a) { return a.active && a.id !== g.agentId; }).map(function (a, i) { return h`<label class="check"><input type="radio" name="agent" value="${a.id}" ${i === 0 ? new Safe('checked') : ''}>${agentTag(a.id)}${a.id === S.me.id ? h` <span class="muted">${t('me')}</span>` : ''}</label>`; })}</fieldset>${field(t('Note for the colleague'), 'note', '', { max: 300 })}${g.agentId ? h`<p class="soft small">${t('PNRs, tickets and notes move with the group. The transfer is written to the activity log.')}</p>` : ''}`,
+    onSubmit: function (f) {
+      var id = (f.elements.agent && (f.elements.agent.value || '')) || ''; if (!id) throw new Error(t('Choose an agent.'));
+      return change('group.assign', { id: g.id, version: g.version, agentId: id, confirm: true, note: val(f, 'note') }, { silent: true, done: t('Assigned to {next}', { next: one('Agents', id).name }) });
+    } });
+}
+function release(g) { modal({ title: t('Release this group?'), submit: t('Release'), body: h`<p>${t('It goes back to the groups without an agent, and your colleague is told.')}</p>${field(t('Reason'), 'note', '', { max: 300 })}`, onSubmit: function (f) { return change('group.release', { id: g.id, version: g.version, note: val(f, 'note') }, { silent: true, done: t('Released') }); } }); }
+
+function setHandling(g, status) {
+  if (g.handling === status) return;
+  var send_ = function (extra, silent) { var n = one('TravelGroups', g.id); return change('group.handling', Object.assign({ id: n.id, version: n.version, handling: status }, extra || {}), { silent: silent, done: status === 'HANDLED' ? t('Handling completed') : t('Status: {next}', { next: t(HANDLING_TEXT[status]) }) }); };
+  var pax = X.byGroup[g.id] || [], open = count(pax, function (p) { return p.handlingOwn && p.handling !== 'HANDLED'; }), st = X.st[g.id];
+  if (status === 'PROBLEM') return modal({ title: t('Report a problem'), submit: t('Report'), body: h`<p>${groupName(g)}</p>${field(t('What is the problem?'), 'note', '', { req: 1, area: 1 })}`, onSubmit: function (f) { return send_({ note: val(f, 'note') }, true); } });
+  if (status === 'HANDLED' && (open || st.done < st.n)) {
+    return modal({ title: t('Mark handling completed?'), submit: t('Mark handling completed'), foot: st.booked > st.ticketed ? btn('tickets', g.id, t('Enter ticket numbers'), '', '', 'data-close="1"') : '',
+      body: h`${st.done < st.n ? h`<div class="note blue">${icon('ticket')}<div><p>${t('This says that your work on the group is done. It does not mark anybody as ticketed.')}</p><p>${st.booked + st.own < st.n ? t('{n} passengers have no PNR yet. A task will remind you.', { n: st.n - st.booked - st.own }) : t('{n} passengers still wait for a ticket number. The group will show "Awaiting ticketing".', { n: st.n - st.done })}</p></div></div>` : ''}${open ? h`<p>${t('{n} passengers have their own open status. They are marked as handled too.', { n: open })}</p>` : ''}`,
+      onSubmit: function () { return send_({ includeAll: true }, true); } });
+  }
+  send_().catch(quiet);
+}
+function quiet(e) { if (e && e.code !== 'KEPT' && e.code !== 'STAY') toast(serverText(e), 'bad'); draw(); }
+
+/* ---------- passengers ---------- */
+/** Dates, times, airport and visa for one passenger, some, or a whole delegation at once. */
+function fillDialog(ids, dates) {
+  var list = ids.map(function (id) { return one('Passengers', id); }).filter(Boolean); if (!list.length) return;
+  var single = list.length === 1 ? list[0] : null, v = function (k) { return single ? single[k] : ''; }, ver = list.map(function (p) { return { id: p.id, version: p.version }; }), sugg = uniq([].concat.apply([], list.map(function (p) { return p.airport ? [] : expectedAirports(p.country).map(function (a) { return a.code; }); })));
+  var other = uniq(list.map(groupOf).filter(function (g) { return ownership(g) === 'OTHER'; }).map(function (g) { return one('Agents', g.agentId).name; }));
+  var d = modal({ title: single ? single.fullName : dates ? t('Travel dates for {n} passengers', { n: list.length }) : t('Edit {n} passengers', { n: list.length }), submit: t('Save'), wide: !single,
+    body: h`${other.length ? h`<div class="note">${icon('lock')}<p>${t('{name} is handling some of these passengers.', { name: other.join(', ') })}</p></div>` : ''}
+      ${single ? h`<p class="soft">${t('No.')} ${single.no}, ${country(single.country)}${single.note ? h`<br>${single.note}` : ''}</p>` : h`<div><div class="row apart"><label class="check strong"><input type="checkbox" data-all checked>${t('The whole delegation')}</label><span class="soft small" data-count></span></div><div class="tbl" style="max-height:220px"><table><tbody>${list.map(function (p) { return h`<tr><td><label class="check"><input type="checkbox" name="who" value="${p.id}" checked>${p.no} ${p.fullName}</label></td><td class="soft">${country(p.country)}</td><td class="ltr">${p.airport}</td><td class="nowrap">${p.outboundDate ? fmtDay(p.outboundDate) + (p.returnDate ? ' - ' + fmtDay(p.returnDate) : '') : h`<span class="tag wait">${t('Awaiting travel dates')}</span>`}</td></tr>`; })}</tbody></table></div></div>`}
+      <div class="grid2">${field(t('Outbound date'), 'outboundDate', v('outboundDate'), { type: 'date' })}${field(t('Return date'), 'returnDate', v('returnDate'), { type: 'date' })}${field(t('Outbound time'), 'outboundTime', v('outboundTime'), { type: 'time', hint: t('Only if a specific flight was asked for') })}${field(t('Return time'), 'returnTime', v('returnTime'), { type: 'time' })}
+        ${dates ? '' : h`${field(t('Departure airport'), 'airport', v('airport'), { ltr: 1, max: 3, list: 'airports', ph: 'JFK' })}${field(t('Visa'), 'visa', v('visa'), { opts: [['N', t('Not required')], ['Y', t('Visa required')]], blank: single ? t('Not stated') : t('No change') })}`}</div>${dates ? '' : airportList()}
+      ${sugg.length && !dates ? h`<div class="row"><span class="soft">${t('From the workbook heading:')}</span>${sugg.map(function (c) { return h`<button type="button" class="chip" data-act="useAirport" data-value="${c}">${ltr(c)} ${city(c)}</button>`; })}</div>` : ''}${field(t('Where did this information come from?'), 'reason', '', { max: 200, hint: t('Saved in the activity log') })}${single ? '' : h`<p class="soft small">${t('Fields left empty stay as they are. The passengers move to the right travel group by themselves.')}</p>`}`,
+    onSubmit: function (f) {
+      var fields = {}, items = ver; ['outboundDate', 'outboundTime', 'returnDate', 'returnTime', 'airport', 'visa'].forEach(function (k) { if (!f.elements[k]) return; var x = val(f, k); if (k === 'airport') x = x.toUpperCase(); if (single ? x !== single[k] : x) fields[k] = x; });
+      if (!single) { var on = $$('input[name=who]:checked', f).map(function (x) { return x.value; }); items = ver.filter(function (i) { return on.indexOf(i.id) >= 0; }); if (!items.length) throw new Error(t('Choose at least one passenger.')); }
+      if (!Object.keys(fields).length) { if (single) return; throw new Error(t('Fill in at least one field.')); }
+      if (fields.outboundDate && fields.returnDate && fields.returnDate < fields.outboundDate) throw new Error(t('The return date is earlier than the outbound date.'));
+      return change('pax.update', { items: items, fields: fields, reason: val(f, 'reason') }, { silent: true, done: t('Saved for {n} passengers', { n: items.length }) }).then(function () { S.sel = {}; draw(); });
+    } });
+  if (!single) wireAll(d);
+}
+/** "Select all" box and counter of a list inside a window. */
+function wireAll(d) {
+  var box = $('[data-all]', d), n = $('[data-count]', d), each = function () { return $$('input[name=who]:not(:disabled)', d); };
+  var show = function () { var on = count(each(), function (x) { return x.checked; }); if (n) n.textContent = t('{n} selected', { n: on }); if (box) { box.checked = on === each().length; box.indeterminate = on > 0 && on < each().length; } };
+  if (box) box.addEventListener('change', function () { each().forEach(function (x) { x.checked = box.checked; }); show(); });
+  d.addEventListener('change', function (e) { if (e.target.name === 'who') show(); }); show();
+}
+/** The workbook says how many leave from each airport, but not who. A person decides; nothing is suggested. */
+function airportsDialog(g) {
+  var pax = (X.byGroup[g.id] || []).filter(function (p) { return !p.airport || p.airport === g.airport; }), ex = expectedAirports(g.country || (pax[0] || {}).country), codes = uniq(ex.map(function (a) { return a.code; }).concat(pax.map(function (p) { return p.airport; }).filter(Boolean)));
+  var d = modal({ title: t('Allocate airports: {x}', { x: country(g.country || (pax[0] || {}).country) }), submit: t('Save'), wide: true,
+    body: h`<p>${ex.length ? h`${t('The workbook expects')} ${ex.map(function (a, i) { return h`${i ? ', ' : ''}<b class="ltr">${a.code}</b> ${city(a.code)}: <b>${a.count === null ? '?' : a.count}</b>`; })}. ` : ''}${t('It does not say who leaves from where. Choose the airport of each passenger.')}</p>
+      <div class="row" data-tally></div>
+      <div class="tbl"><table><tbody>${pax.map(function (p) { return h`<tr><td>${p.no} <b>${p.fullName}</b></td><td><span class="pickrow" role="radiogroup" aria-label="${p.fullName}">${codes.map(function (c) { return h`<label class="chip"><input type="radio" name="ap-${p.id}" value="${c}" ${p.airport === c ? new Safe('checked') : ''}>${ltr(c)} ${city(c)}</label>`; })}<label class="chip"><input type="radio" name="ap-${p.id}" value="" ${p.airport ? '' : new Safe('checked')}>${t('Not yet known')}</label></span></td><td style="width:110px"><input class="inp" name="free-${p.id}" maxlength="3" dir="ltr" list="airports" placeholder="${t('Other')}" aria-label="${t('Another airport')}: ${p.fullName}"></td></tr>`; })}</tbody></table></div>${airportList()}${field(t('Where did this information come from?'), 'reason', '', { max: 200, hint: t('Saved in the activity log') })}`,
+    onSubmit: function (f) {
+      var items = pax.map(function (p) { var free = val(f, 'free-' + p.id).toUpperCase(), r = f.elements['ap-' + p.id]; return { id: p.id, version: p.version, airport: free || (r ? r.value : ''), was: p.airport }; }).filter(function (i) { return i.airport && i.airport !== i.was; });
+      if (!items.length) throw new Error(t('Choose an airport for at least one passenger.'));
+      return change('pax.airports', { items: items.map(function (i) { return { id: i.id, version: i.version, airport: i.airport }; }), reason: val(f, 'reason') }, { silent: true, done: t('{n} passengers allocated', { n: items.length }) }).then(function () { if (S.route.name === 'airport' && !X.dest[S.route.id]) go('destinations'); });
+    } });
+  var show = function () { var n = {}; pax.forEach(function (p) { var free = $('[name="free-' + p.id + '"]', d).value.trim().toUpperCase(), r = $('[name="ap-' + p.id + '"]:checked', d), c = free || (r ? r.value : ''); if (c) n[c] = (n[c] || 0) + 1; }); $('[data-tally]', d).innerHTML = h`${uniq(ex.map(function (a) { return a.code; }).concat(Object.keys(n))).map(function (c) { var e = ex.filter(function (a) { return a.code === c; })[0], want = e && e.count, got = n[c] || 0; return h`<span class="tag ${want === got ? 'ok' : want !== undefined && want !== null && got > want ? 'warn' : ''}">${ltr(c)} ${got}${want ? ' / ' + want : ''}</span>`; })}`.s; };
+  d.addEventListener('change', show); d.addEventListener('input', show); show();
+}
+
+function paxDrawer(id) {
+  var p = one('Passengers', id); if (!p) return;
+  var g = groupOf(p), b = one('Bookings', p.bookingId), src = p.source || {}, imp = src.imported || {}, iss = X.issuesOf[p.id] || [], own = ownership(g);
+  var cmp = [['fullName', src.name], ['outboundDate', src.outbound], ['returnDate', src.return], ['airport', src.airport], ['visa', src.visa], ['note', src.note]];
+  var d = modal({ drawer: true, title: p.no + ' ' + p.fullName, submit: t('Save'),
+    foot: p.archived ? btn('paxRestore', id, t('Restore'), 'archive-restore', '') : btn('paxArchive', id, t('Archive'), 'archive', 'danger'),
+    body: h`${own === 'OTHER' && !p.archived ? h`<div class="note">${icon('lock')}<p>${t('{name} is handling this passenger. You can read everything, but changes need {name} or an administrator.', { name: first(one('Agents', g.agentId).name) })}</p></div>` : ''}
+      <div class="row">${handTag(p.handling)}${tickTag(p.ticketing)}${nameCheck(p)}${!p.outboundDate || !p.returnDate ? h`<span class="tag wait">${icon('hourglass')}${t('Awaiting travel dates')}</span>` : ''}${p.archived ? h`<span class="tag bad">${t('Archived')}: ${p.archivedReason}</span>` : ''}</div>
+      <dl class="kv"><dt>${t('Travel group')}</dt><dd>${g ? h`<button type="button" class="linkish" data-act="openGroup" data-id="${g.id}" data-close="1">${groupName(g)}</button>` : ''}</dd><dt>${t('Agent')}</dt><dd>${g ? agentTag(g.agentId) : ''}</dd><dt>${t('PNR')}</dt><dd>${b ? ltr(b.pnr) : t('Not on a booking')}</dd><dt>${t('Ticket')}</dt><dd>${p.ticketNumber ? ticketNo(p) : p.ticketing === 'INDEPENDENT' ? h`${t('Independently purchased')}: ${p.ownTicketNote}` : t('Not ticketed')} ${g && !p.archived ? (p.ticketing === 'INDEPENDENT' ? btn('ownTicketOff', id, t('Remove this mark'), '', 's', 'data-close="1"') : b ? btn('tickets', g.id, t('Edit ticket'), '', 's', 'data-close="1" data-only="' + esc(id) + '"') : btn('ownTicket', id, t('Independent ticket'), '', 's', 'data-close="1"')) : ''}</dd>
+        ${own === 'MINE' && !p.archived ? h`<dt>${t('Handling')}</dt><dd><select class="inp auto" data-change="paxHandling" data-ids="${id}" aria-label="${t('Handling status')}">${options([['FOLLOW', t('Same as the group')]].concat(HANDLING.slice(2).map(function (s) { return [s, t(HANDLING_TEXT[s])]; })), p.handlingOwn ? p.handling : 'FOLLOW')}</select></dd>` : ''}</dl>
+      ${iss.filter(function (i) { return i.type !== 'UNVERIFIED_NAME'; }).map(function (i) { return h`<div class="note">${icon('triangle-alert')}<div><b>${t(ISSUE_TEXT[i.type][0])}</b> ${issueHint(i)}${i.proposedValue ? h` ${t('Proposed')}: <b class="ltr">${i.proposedValue}</b> ${btn('accept', i.id, t('Accept'), '', 's', 'data-close="1"')}` : ''}</div></div>`; })}
+      <h3>${t('Name for Amadeus')}</h3><div class="grid3">${field(t('Last name'), 'lastName', p.lastName, { ltr: 1 })}${field(t('First name'), 'firstName', p.firstName, { ltr: 1 })}${field(t('Middle names'), 'middleNames', p.middleNames, { ltr: 1 })}</div>${field(t('Name as in the passport'), 'passportName', p.passportName, { ltr: 1 })}
+      <div class="row apart"><code class="cmd" id="nmLive">${nm1(p)}</code><label class="check"><input type="checkbox" name="nameVerified" ${p.nameVerified ? new Safe('checked') : ''}>${t('Checked against the passport')}</label></div>${p.nameVerifiedBy ? h`<p class="small muted">${t('Verified by {name} {when}', { name: p.nameVerifiedBy, when: fmtStamp(p.nameVerifiedAt) })}</p>` : ''}
+      <h3>${t('Travel')}</h3><div class="grid2">${field(t('Outbound date'), 'outboundDate', p.outboundDate, { type: 'date' })}${field(t('Outbound time'), 'outboundTime', p.outboundTime, { type: 'time' })}${field(t('Return date'), 'returnDate', p.returnDate, { type: 'date' })}${field(t('Return time'), 'returnTime', p.returnTime, { type: 'time' })}${field(t('Departure airport'), 'airport', p.airport, { ltr: 1, max: 3, list: 'airports' })}</div>${airportList()}
+      <div class="grid2">${field(t('Visa'), 'visa', p.visa, { opts: [['N', t('Not required')], ['Y', t('Visa required')]], blank: t('Not stated') })}${field(t('Visa follow-up'), 'visaStatus', p.visaStatus, { opts: Object.keys(VISA_TEXT).map(function (k) { return [k, t(VISA_TEXT[k])]; }), blank: t('Not started') })}</div>
+      <h3>${t('Passenger')}</h3><div class="grid2">${field(t('Full name'), 'fullName', p.fullName, { req: 1 })}${field(t('Country'), 'country', p.country, { opts: countryOptions() })}${field(t('Passport expiry'), 'passportExpiry', p.passportExpiry, { type: 'date' })}${field(t('Seat request'), 'seatRequest', p.seatRequest, { max: 200 })}${field(t('Meal request'), 'mealRequest', p.mealRequest, { max: 200 })}${field(t('Accessibility'), 'accessibility', p.accessibility, { max: 200, ph: t('Wheelchair, escort') })}</div>${field(t('Requests'), 'note', p.note, { area: 1 })}${field(t('Internal notes'), 'internalNotes', p.internalNotes, { area: 1 })}${field(t('Reason for the change'), 'reason', '', { max: 200 })}
+      ${src.name ? h`<h3>${t('Original values in the workbook')} <span class="muted small">${t('row {n}', { n: src.row })}</span></h3><div class="tbl"><table><thead><tr><th>${t('Field')}</th><th>${t('Workbook')}</th><th>${t('Now')}</th></tr></thead><tbody>${cmp.map(function (c) { var now = c[0] === 'outboundDate' ? [p.outboundDate, p.outboundTime] : c[0] === 'returnDate' ? [p.returnDate, p.returnTime] : [p[c[0]]], fix = c[0] === 'airport' && src.corrected && p.airport === src.corrected.to, diff = !fix && imp[c[0]] !== undefined && String(imp[c[0]]) !== String(p[c[0]]); return h`<tr><td>${fieldText(c[0])}</td><td class="wrapn">${c[1] || h`<span class="muted">${t('empty')}</span>`}${c[0] === 'visa' && src.visaFrom ? h`<br><span class="small muted">${t({ 'passenger row': 'from the passenger row', 'country heading': 'from the country heading', 'region heading': 'from the region heading' }[src.visaFrom])}</span>` : ''}${c[0] === 'note' && src.noteMergedFrom ? h`<br><span class="small muted">${t('shared by several rows, cell {x}', { x: src.noteMergedFrom })}</span>` : ''}</td><td class="wrapn">${valueText(c[0], now[0])} ${now[1] || ''}${fix ? h` <span class="tag ok">${t('approved correction')}</span>` : diff ? h` <span class="tag warn">${t('corrected')}</span>` : ''}</td></tr>`; })}${src.passport ? h`<tr><td>${t('Passport')}</td><td colspan="2">${src.passport}</td></tr>` : ''}</tbody></table></div>` : h`<p class="muted small">${t('Added by hand.')}</p>`}
+      ${src.history && src.history.length ? h`<details><summary>${t('Values from later files')} (${src.history.length})</summary><div class="tbl"><table><thead><tr><th>${t('Field')}</th><th>${t('Earlier file')}</th><th>${t('New file')}</th><th>${t('Decision')}</th></tr></thead><tbody>${src.history.slice().reverse().map(function (x) { return h`<tr><td>${fieldText(x.field)}<br><span class="small muted">${fmtDate(x.ts)}</span></td><td>${valueText(x.field, x.previous)}</td><td>${valueText(x.field, x.incoming)}</td><td class="small">${t({ TAKEN: 'taken over', NOT_TAKEN: 'kept the value in the system', ACCEPTED: 'accepted later', KEPT: 'refused with a note', OTHER_VALUE: 'another value entered' }[x.decision] || x.decision)}, ${x.by}</td></tr>`; })}</tbody></table></div></details>` : ''}
+      <details data-hist="${id}"><summary>${t('Change history')}</summary><div class="pad" id="paxHist"></div></details>`,
+    onSubmit: function (f) {
+      var fields = {}, names = {}, chain = Promise.resolve(), checked = f.elements.nameVerified.checked, now = function () { return one('Passengers', id).version; }, version = p.version;
+      ['outboundDate', 'outboundTime', 'returnDate', 'returnTime', 'airport', 'visa', 'visaStatus', 'fullName', 'country', 'passportExpiry', 'seatRequest', 'mealRequest', 'accessibility', 'note', 'internalNotes'].forEach(function (k) { var x = val(f, k); if (k === 'airport') x = x.toUpperCase(); if (x !== String(p[k]).trim()) fields[k] = x; });
+      ['lastName', 'firstName', 'middleNames', 'passportName'].forEach(function (k) { var x = val(f, k); if (x !== p[k]) names[k] = x; });
+      if (Object.keys(fields).length) chain = chain.then(function () { return change('pax.update', { id: id, version: version, fields: fields, reason: val(f, 'reason') }, { silent: true }); }).then(function () { version = now(); });
+      if (Object.keys(names).length || checked !== p.nameVerified) chain = chain.then(function () { return change('pax.names', { items: [Object.assign({ id: id, version: version, verified: checked }, names)] }, { silent: true }); });
+      return chain.then(function () { toast(t('Saved')); });
+    } });
+  $('form', d).addEventListener('input', function (e) { if (['lastName', 'firstName', 'middleNames'].indexOf(e.target.name) >= 0) $('#nmLive', d).textContent = nm1({ lastName: val(this, 'lastName'), firstName: val(this, 'firstName'), middleNames: val(this, 'middleNames') }); });
+  $('details[data-hist]', d).addEventListener('toggle', function () { if (!this.open || this.dataset.done) return; this.dataset.done = 1; $('#paxHist', d).innerHTML = '<div class="skeleton"></div>'; call('log.query', { entityId: id, size: 200 }).then(function (r) { $('#paxHist', d).innerHTML = logList(r.rows).s; }).catch(quiet); });
+}
+function countryOptions() { return Object.keys(S.ref.countries).map(function (k) { return S.ref.countries[k][0]; }).sort().map(function (c) { return [c, country(c)]; }); }
+
+function newPaxDialog(dup) {
+  var keep = dup || {};
+  modal({ title: t('Add a passenger'), submit: dup ? t('Add anyway') : t('Add'),
+    body: h`${dup ? h`<div class="note">${icon('triangle-alert')}<p>${t('A passenger with this name and country already exists.')}</p></div>` : ''}<div class="grid2">${field(t('Full name'), 'fullName', keep.fullName || '', { req: 1 })}${field(t('Country'), 'country', keep.country || '', { req: 1, opts: countryOptions(), blank: t('Choose') })}${field(t('Departure airport'), 'airport', keep.airport || '', { ltr: 1, max: 3, list: 'airports', ph: 'JFK' })}${field(t('Visa'), 'visa', keep.visa || '', { opts: [['N', t('Not required')], ['Y', t('Visa required')]], blank: t('Not stated') })}${field(t('Outbound date'), 'outboundDate', keep.outboundDate || '', { type: 'date' })}${field(t('Return date'), 'returnDate', keep.returnDate || '', { type: 'date' })}</div>${field(t('Requests'), 'note', keep.note || '', { area: 1 })}${airportList()}<p class="soft small">${t('Leave unknown details empty. The passenger then waits with the status "Awaiting travel dates".')}</p>`,
+    onSubmit: function (f) {
+      var x = {}; ['fullName', 'country', 'airport', 'visa', 'outboundDate', 'returnDate', 'note'].forEach(function (k) { x[k] = val(f, k); });
+      return change('pax.create', { fields: x, allowDuplicate: !!dup }, { silent: true, done: t('Passenger added') }).catch(function (e) { if (e.code === 'DUPLICATE') { setTimeout(function () { newPaxDialog(x); }, 0); throw { code: 'KEPT' }; } throw e; });
+    } });
+}
+
+/* ---------- names and NM1 commands ---------- */
+function namesDialog(g) {
+  var pax = X.byGroup[g.id] || [];
+  modal({ title: t('Check names: {x}', { x: groupName(g) }), wide: true, submit: t('Save names'), body: h`<p class="soft">${t('Compare each name with the passport, correct the parts, then tick Verified. The order is a suggestion; the program never adds a middle name, a title or a gender.')}</p>${namesGrid(pax)}`, onSubmit: function (f) { var items = nameItems(f); if (!items.length) return; return change('pax.names', { items: items }, { silent: true, done: t('{n} names saved', { n: items.length }) }); } });
+}
+function nameItems(f) {
+  var items = [];
+  $$('[data-names]', f).forEach(function (tr) {
+    var p = one('Passengers', tr.dataset.names), it = { id: p.id }, dirty = false;
+    $$('[data-f]', tr).forEach(function (i) { if (i.type === 'checkbox') { if (i.checked !== p.nameVerified) { it.verified = i.checked; dirty = true; } } else { it.version = i.dataset.version; if (i.value.trim() !== p[i.dataset.f]) { it[i.dataset.f] = i.value.trim(); dirty = true; } } });
+    if (dirty) { if (it.verified === undefined && p.nameVerified) it.verified = $('[type=checkbox]', tr).checked; items.push(it); }
+  });
+  return items;
+}
+/** Copies commands. If some names were never checked, the person is told first and can leave them out. */
+function copyCommands(list) {
+  var ok = list.filter(function (p) { return p.nameVerified; }), soft = list.length - ok.length, done = function (l) { copy(nmFormat(l), t('{n} commands copied. Paste them into Amadeus.', { n: l.length })); };
+  if (!list.length) return toast(t('Nothing to copy.'), 'bad');
+  if (!soft) return done(list);
+  var gid = uniq(list.map(function (p) { return p.groupId; }));
+  modal({ title: t('{n} names are not verified', { n: soft }), submit: t('Copy all {n}, also unverified', { n: list.length }), foot: h`${gid.length === 1 ? btn('names', gid[0], t('Check names first'), 'badge-check', '', 'data-close="1"') : ''}${ok.length ? h`<button type="button" class="btn" data-only-ok>${t('Copy the {n} verified', { n: ok.length })}</button>` : ''}`,
+    body: h`<p>${t('Nobody compared these names with a passport. The split into last name and first name is only a suggestion, and a wrong name on a ticket costs money to correct.')}</p><div class="term"><ol>${list.filter(function (p) { return !p.nameVerified; }).slice(0, 60).map(function (p) { return h`<li><span></span><span>${p.no}</span><code>${nm1(p)}</code><em dir="auto">${p.fullName}</em></li>`; })}</ol></div>`,
+    onSubmit: function () { done(list); } });
+  var b = $('[data-only-ok]'); if (b) b.addEventListener('click', function () { this.closest('dialog').close(); done(ok); });
+}
+
+/* ---------- tickets ---------- */
+function ticketsDialog(gid, only) {
+  var g = one('TravelGroups', gid), pax = (X.byGroup[gid] || []).filter(function (p) { return !only || p.id === only; }), can = pax.filter(function (p) { return p.bookingId; }), rest = pax.filter(function (p) { return !p.bookingId && p.ticketSource !== 'OWN'; }), own = pax.filter(function (p) { return p.ticketSource === 'OWN'; });
+  if (!can.length) return modal({ title: t('Add the PNR first'), submit: t('Add PNR'), body: h`<p>${t('A ticket number belongs to a PNR. None of these passengers is on one yet.')}</p><p class="soft">${t('If a passenger bought a ticket alone, open the passenger and choose "Independent ticket".')}</p>`, onSubmit: function () { setTimeout(function () { pnrDialog(g); }, 0); } });
+  var d = modal({ title: t('Ticket numbers: {x}', { x: groupName(g) }), wide: true, submit: t('Save tickets'),
+    body: h`<p class="soft">${t('A ticket number has 13 digits. A passenger counts as ticketed only with a number; the status of the group follows by itself.')}</p>${can.length > 1 ? h`<label class="field"><span>${t('Paste a list, one ticket per line, in passenger order')}</span><textarea id="tkPaste" dir="ltr" placeholder="0161234567890"></textarea></label>` : ''}<div class="tbl"><table><thead><tr><th>${t('Passenger')}</th><th>${t('PNR')}</th><th>${t('Ticket number')}</th></tr></thead><tbody>${can.map(function (p) { return h`<tr data-tk="${p.id}"><td>${p.no} ${p.fullName}</td><td>${ltr(one('Bookings', p.bookingId).pnr)}</td><td><input class="inp" dir="ltr" inputmode="numeric" name="tk-${p.id}" value="${p.ticketNumber}" aria-label="${t('Ticket number')}: ${p.fullName}"></td></tr>`; })}</tbody></table></div>
+      ${rest.length ? h`<p class="soft">${t('Not on a PNR yet, so no ticket can be entered')}: ${rest.map(function (p) { return p.fullName; }).join(', ')}</p>` : ''}${own.length ? h`<p class="soft">${t('Independently purchased')}: ${own.map(function (p) { return p.fullName; }).join(', ')}</p>` : ''}${can.some(function (p) { return p.ticketNumber; }) ? field(t('Reason, if you remove a number'), 'reason', '', { max: 200 }) : ''}`,
+    onSubmit: function (f) {
+      var items = [], gone_ = false, seen = {};
+      can.forEach(function (p) { var n = val(f, 'tk-' + p.id).replace(/\D/g, ''); if (n) { if (n.length !== 13) throw new Error(t('A ticket number has 13 digits: {x}', { x: p.fullName })); if (seen[n]) throw new Error(t('This number appears twice: {x}', { x: n })); seen[n] = 1; } if (n === p.ticketNumber) return; if (!n) gone_ = true; items.push(n ? { id: p.id, version: p.version, ticketNumber: n } : { id: p.id, version: p.version, clear: true }); });
+      if (!items.length) return; if (gone_ && !val(f, 'reason')) throw new Error(t('Enter a reason for removing the ticket.'));
+      return change('pax.tickets', { items: items, reason: val(f, 'reason') }, { silent: true, done: t('Tickets saved') });
+    } });
+  var area = $('#tkPaste', d);
+  if (area) area.addEventListener('input', function () { var l = area.value.split(/\n/).map(function (x) { return x.replace(/\D/g, ''); }).filter(Boolean); $$('[data-tk] input', d).filter(function (i) { return !i.value || i.dataset.auto; }).forEach(function (i, n) { i.value = l[n] || ''; i.dataset.auto = 1; }); });
+}
+function ownTicketDialog(ids) {
+  var list = ids.map(function (id) { return one('Passengers', id); }).filter(function (p) { return p && (p.ticketSource !== 'OWN' || !p.ownTicketNote); }), booked = list.filter(function (p) { return p.bookingId || p.ticketNumber; });
+  if (booked.length) return toast(t('Already on a PNR: {x}. Take the passenger off the PNR first.', { x: booked.map(function (p) { return p.fullName; }).join(', ') }), 'bad');
+  if (!list.length) return;
+  modal({ title: t('Independently purchased ticket'), submit: t('Save'), body: h`<p>${list.map(function (p) { return p.fullName; }).join(', ')}</p><p class="soft">${t('This is a status of its own. It never counts as a ticket issued by Amsalem Tours, and it always needs an explanation.')}</p>${field(t('Who confirmed it, and which flights?'), 'note', list.length === 1 ? list[0].note : '', { req: 1, area: 1 })}`,
+    onSubmit: function (f) { return change('pax.ownTicket', { items: list.map(function (p) { return { id: p.id, version: one('Passengers', p.id).version }; }), note: val(f, 'note') }, { silent: true, done: t('Marked as independently purchased') }).then(function () { S.sel = {}; draw(); }); } });
+}
+
+/** For a ticket number or a booking link that does not count. The right number is entered afterwards, on a valid PNR. */
+function badTicketDialog(p) {
+  var i = (X.issuesOf[p.id] || []).filter(function (x) { return x.type === 'INVALID_TICKET' || x.type === 'INVALID_BOOKING'; })[0];
+  modal({ title: p.fullName, submit: t('Remove'), danger: true, body: h`${p.ticketNumber ? h`<p>${t('Ticket number')}: <b class="ltr">${p.ticketNumber}</b></p>` : ''}${i ? h`<p>${issueHint(i)}.</p>` : ''}<p class="soft">${t('The value is removed here only. The airline is not informed, and the old value stays in the activity log.')}</p>${field(t('Reason'), 'reason', '', { req: 1, max: 300 })}`,
+    onSubmit: function (f) { return change('pax.tickets', { items: [{ id: p.id, version: one('Passengers', p.id).version, clear: true }], reason: val(f, 'reason') }, { silent: true, done: t('Corrected') }); } });
+}
+
+/* ---------- visas, tasks, notes ---------- */
+function visasDialog(g) {
+  var pax = (X.byGroup[g.id] || []).filter(function (p) { return p.visa === 'Y'; });
+  if (!pax.length) return toast(t('Nobody in this group needs a visa.'));
+  modal({ title: t('Visa follow-up: {x}', { x: groupName(g) }), wide: true, submit: t('Save'), body: h`<p class="soft">${t('Hold ticketing until the visa is approved.')}</p><div class="tbl"><table><tbody>${pax.map(function (p) { return h`<tr><td>${p.no} ${p.fullName}</td><td class="soft">${country(p.country)}</td><td><select class="inp" name="vs-${p.id}" aria-label="${t('Visa')}: ${p.fullName}">${options(Object.keys(VISA_TEXT).map(function (k) { return [k, t(VISA_TEXT[k])]; }), p.visaStatus, t('Not started'))}</select></td></tr>`; })}</tbody></table></div>`,
+    onSubmit: function (f) {
+      var by_ = {}; pax.forEach(function (p) { var v = val(f, 'vs-' + p.id); if (v !== p.visaStatus) (by_[v] = by_[v] || []).push(p.id); });
+      return Object.keys(by_).reduce(function (c, v) { return c.then(function () { return change('pax.update', { items: by_[v].map(function (id) { return { id: id, version: one('Passengers', id).version }; }), fields: { visaStatus: v } }, { silent: true }); }); }, Promise.resolve()).then(function () { toast(t('Saved')); });
+    } });
+}
+function taskDialog(gid) {
+  var g = one('TravelGroups', gid);
+  modal({ title: g ? t('Add a task: {x}', { x: groupName(g) }) : t('Add a task'), submit: t('Add'), body: h`${field(t('What has to be done?'), 'title', '', { req: 1, max: 200 })}<div class="grid3">${field(t('Until'), 'dueDate', '', { type: 'date' })}${field(t('Priority'), 'priority', 'NORMAL', { opts: PRI_ORDER.map(function (p) { return [p, t(PRIORITY_TEXT[p])]; }) })}${field(t('For'), 'agentId', S.me.id, { opts: X.agents.filter(function (a) { return a.active; }).map(function (a) { return [a.id, a.name]; }) })}</div>`,
+    onSubmit: function (f) { return change('task.save', { groupId: gid || '', fields: { title: val(f, 'title'), dueDate: val(f, 'dueDate'), priority: val(f, 'priority'), agentId: val(f, 'agentId') } }, { silent: true, done: t('Task added') }); } });
+}
+function noteDialog(g) {
+  modal({ title: t('Note on {x}', { x: groupName(g) }), submit: t('Add note'), body: h`${field(t('Note'), 'text', '', { req: 1, area: 1 })}<p class="soft small">${t('Your colleague sees it and gets a notice.')}</p>${comments(g.id)}`, onSubmit: function (f) { return change('group.comment', { id: g.id, text: val(f, 'text') }, { silent: true, done: t('Note added') }); } });
+}
+
+function splitDialog(g) {
+  var pax = X.byGroup[g.id] || [];
+  modal({ title: t('Split {x}', { x: groupName(g) }), submit: t('Split'), body: h`<p class="soft">${t('The passengers you choose move to a new group with the same airport and dates.')}</p><div class="tbl" style="max-height:300px"><table><tbody>${pax.map(function (p) { return h`<tr><td><label class="check"><input type="checkbox" name="who" value="${p.id}" ${p.bookingId ? new Safe('disabled') : ''}>${p.no} ${p.fullName}</label></td><td class="soft">${p.bookingId ? t('on a booking') : p.outboundTime}</td></tr>`; })}</tbody></table></div>${field(t('Label for the new group'), 'label', '', { max: 60 })}${field(t('Reason'), 'reason', '', { req: 1, max: 300 })}`,
+    onSubmit: function (f) { var ids = $$('input[name=who]:checked', f).map(function (x) { return x.value; }); if (!ids.length || ids.length === pax.length) throw new Error(t('Choose some of the passengers, not all of them.')); return change('group.split', { id: g.id, version: g.version, paxIds: ids, label: val(f, 'label'), reason: val(f, 'reason') }, { silent: true, done: t('Group split') }); } });
+}
+function mergeDialog(g) {
+  var near = X.groups.filter(function (x) { return x.id !== g.id && x.type === g.type && ownership(x) !== 'OTHER'; }).sort(function (a, b) { return (b.airport === g.airport) - (a.airport === g.airport) || groupSort(a, b); });
+  modal({ title: t('Merge into {x}', { x: groupName(g) }), submit: t('Merge'), body: h`<p class="soft">${t('Passengers and bookings of the chosen groups move here. Original passenger dates stay as they are.')}</p><div class="tbl" style="max-height:320px"><table><tbody>${near.map(function (x) { return h`<tr><td><label class="check"><input type="checkbox" name="src" value="${x.id}">${groupName(x)}</label></td><td class="num">${paxCount(X.st[x.id].n)}</td><td>${agentTag(x.agentId)}</td></tr>`; })}</tbody></table></div>${field(t('Reason'), 'reason', '', { req: 1, max: 300 })}`,
+    onSubmit: function (f) { var ids = $$('input[name=src]:checked', f).map(function (x) { return x.value; }); if (!ids.length) throw new Error(t('Choose another group to merge.')); return change('group.merge', { id: g.id, version: g.version, sources: ids.map(function (i) { return { id: i, version: one('TravelGroups', i).version }; }), reason: val(f, 'reason') }, { silent: true, done: t('Groups merged') }); } });
+}
+
+/* ---------- PNRs and itineraries ---------- */
+var SEG = [['direction', ''], ['airline', 'Airline'], ['flightNo', 'Flight'], ['bookingClass', 'Class'], ['from', 'From'], ['to', 'To'], ['depDate', 'Departs'], ['depTime', 'Time'], ['arrDate', 'Arrives'], ['arrTime', 'Time']];
+function segRow(s) {
+  var i = function (k, type, w) { return h`<td><input class="inp" data-s="${k}" type="${type || 'text'}" value="${s[k] || ''}" dir="ltr" style="min-width:${w}px;text-transform:uppercase" aria-label="${t({ airline: 'Airline', flightNo: 'Flight', bookingClass: 'Class', from: 'From', to: 'To', depDate: 'Departs', depTime: 'Departure time', arrDate: 'Arrives', arrTime: 'Arrival time' }[k])}"></td>`; };
+  return h`<tr data-seg="${s.id || ''}"><td><select class="inp" data-s="direction" style="min-width:126px" aria-label="${t('Direction')}">${options([['OUT', t('To Tel Aviv')], ['RET', t('Home')]], s.direction)}</select></td>${i('airline', '', 52)}${i('flightNo', '', 66)}${i('bookingClass', '', 44)}${i('from', '', 62)}${i('to', '', 62)}${i('depDate', 'date', 138)}${i('depTime', 'time', 96)}${i('arrDate', 'date', 138)}${i('arrTime', 'time', 96)}<td><button type="button" class="btn quiet icon s" data-act="segDel" aria-label="${t('Remove flight')}">${icon('x')}</button></td></tr>`;
+}
+/**
+ * Reads flight lines copied from an Amadeus itinerary, such as
+ *   1  LY 008 Y 25JAN 1 JFKTLV HK13  2350 1720  26JAN  E  LY/XK12PQ
+ * Whatever is not in the text stays empty. Nothing is saved: the result goes into a table that the agent checks.
+ */
+function readAmadeus(text, base) {
+  var M = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 }, home = false, out = { segs: [], pnr: '', locator: '', skipped: [] };
+  base = base || (X.pax.map(function (p) { return p.outboundDate; }).filter(Boolean).sort()[0]) || today();
+  var two = function (x) { return ('0' + x).slice(-2); };
+  var date = function (d, m) { var y = +base.slice(0, 4), best = '', gap = 1e15; [y - 1, y, y + 1].forEach(function (yy) { var iso = yy + '-' + two(M[m]) + '-' + two(d), x = Math.abs(Date.parse(iso) - Date.parse(base)); if (x < gap) { gap = x; best = iso; } }); return best; };
+  var time = function (x, half) { x = ('000' + x).slice(-4); var hh = +x.slice(0, 2); if (half === 'P' && hh < 12) hh += 12; if (half === 'A' && hh === 12) hh = 0; return two(hh) + ':' + x.slice(2); };
+  String(text).toUpperCase().split(/\r?\n/).forEach(function (line) {
+    var rp = /^\s*RP\/.*\s([A-Z0-9]{6})\s*$/.exec(line); if (rp) { out.pnr = rp[1]; return; }
+    var m = /^\s*(?:\d{1,2}\.?\s+)?([A-Z][A-Z0-9]|[0-9][A-Z])\s*(\d{1,4})\s*([A-Z])?\s+(\d{1,2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(?:\d{2})?\s+(?:[1-7]|MO|TU|WE|TH|FR|SA|SU)?\s*\*?\s*([A-Z]{3})\s?([A-Z]{3})(?=\s|$)(.*)$/.exec(line);
+    if (!m) { if (/\d{1,2}(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)/.test(line)) out.skipped.push(line.trim()); return; }
+    var rest = m[8].replace(/^\s*[A-Z]{2}\d{1,3}(?=\s)/, ' '), h1 = /\b(\d{3,4})([AP])?M?\s+(\d{3,4})([AP])?M?\s*(?:\+\s?(\d))?(?:\s+(\d{1,2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC))?/.exec(rest), loc = /\b[A-Z0-9]{2}\/([A-Z0-9]{5,6})\b/.exec(rest);
+    var dep = date(m[4], m[5]), s = { direction: home || m[6] === 'TLV' ? 'RET' : 'OUT', airline: m[1], flightNo: m[2], bookingClass: m[3] || '', depDate: dep, from: m[6], to: m[7], depTime: '', arrTime: '', arrDate: '' };
+    if (h1) { s.depTime = time(h1[1], h1[2]); s.arrTime = time(h1[3], h1[4]); s.arrDate = h1[6] ? date(h1[6], h1[7]) : h1[5] ? addDays(dep, +h1[5]) : s.arrTime < s.depTime ? addDays(dep, 1) : dep; }
+    if (loc && !out.locator) out.locator = m[1] + '/' + loc[1];
+    out.segs.push(s); if (m[7] === 'TLV') home = true;
+  });
+  return out;
+}
+function segEditor(segs, open) {
+  return h`<div><div class="row apart"><h3>${t('Flights')}</h3>${btn('segAdd', '', t('Add a flight'), 'plus')}</div>
+    <details ${open ? new Safe('open') : ''}><summary>${t('Paste flights from Amadeus')}</summary><div class="stack s" style="padding:8px 0"><textarea class="inp cmd" id="segPaste" rows="4" aria-label="${t('Paste flights from Amadeus')}" placeholder="1  LY 008 Y 25JAN 1 JFKTLV HK13  2350 1720  26JAN"></textarea><div class="row">${btn('segRead', '', t('Read the flights'), 'check')}<span class="small soft" id="segNote" role="status"></span></div></div></details>
+    <div class="tbl"><table id="segs"><thead><tr>${SEG.map(function (s) { return h`<th>${s[1] ? t(s[1]) : h`<span class="sr">${t('Direction')}</span>`}</th>`; })}<th></th></tr></thead><tbody>${segs.map(segRow)}</tbody></table></div></div>`;
+}
+function segValues(f) { return $$('#segs tbody tr', f).map(function (tr) { var o = { id: tr.dataset.seg }; $$('[data-s]', tr).forEach(function (i) { o[i.dataset.s] = i.value.trim(); }); return o; }).filter(function (o) { return o.airline || o.flightNo || o.id; }); }
+function defaultSegs(g) { var p = (X.byGroup[g.id] || [])[0] || {}; return [{ direction: 'OUT', from: g.airport, to: 'TLV', depDate: g.outboundDate, depTime: p.outboundTime }, { direction: 'RET', from: 'TLV', to: g.airport, depDate: g.returnDate, depTime: p.returnTime }]; }
+function currencies(first_) { return uniq([first_, 'USD', 'EUR', 'ILS', 'GBP', 'CHF', 'CAD', 'AUD', 'NZD', 'ZAR', 'SGD', 'KRW', 'NOK'].filter(Boolean)).map(function (c) { return [c, c]; }); }
+function fareFields(x) {
+  var e = function (k) { return x[k] === undefined ? '' : x[k]; };
+  return h`<div class="grid4">${field(t('Ticket price per passenger'), 'confirmedPrice', e('confirmedPrice'), { type: 'number', step: '0.01', ltr: 1 })}${field(t('Service fee per passenger'), 'serviceFee', e('serviceFee'), { type: 'number', step: '0.01', ltr: 1 })}${field(t('Currency'), 'currency', e('currency') || setting('DEFAULT_CURRENCY', 'USD'), { opts: currencies(e('currency')) })}${field(t('Baggage'), 'baggage', e('baggage'), { ltr: 1, max: 40, ph: '1PC 23KG' })}
+    ${field(t('Cabin'), 'cabin', e('cabin'), { opts: Object.keys(CABIN_TEXT).map(function (k) { return [k, t(CABIN_TEXT[k])]; }), blank: t('Not stated') })}${field(t('Booking class'), 'bookingClass', e('bookingClass'), { ltr: 1, max: 1, ph: 'Y' })}${field(t('Fare basis'), 'fareBasis', e('fareBasis'), { ltr: 1, max: 20 })}${field(t('Airline locator'), 'airlineLocator', e('airlineLocator'), { ltr: 1, max: 60, ph: 'LY/XK12PQ' })}</div>`;
+}
+var BOOKING_FIELDS = ['label', 'airline', 'pnr', 'airlineLocator', 'ticketingDeadline', 'quotedPrice', 'confirmedPrice', 'serviceFee', 'currency', 'baggage', 'cabin', 'bookingClass', 'fareBasis', 'specialRequests', 'notes'];
+function bookingValues(f, old) { var x = {}; BOOKING_FIELDS.forEach(function (k) { x[k] = f.elements[k] ? val(f, k) : old && old[k] !== undefined ? old[k] : ''; }); return x; }
+function whoList(pax, test) {
+  return h`<div><div class="row apart"><label class="check strong"><input type="checkbox" data-all>${t('Passengers on this PNR')}</label><span class="soft small" data-count></span></div><div class="tbl" style="max-height:260px"><table><tbody>${pax.map(function (p) { var x = test(p); return h`<tr><td><label class="check"><input type="checkbox" name="who" value="${p.id}" ${x.on ? new Safe('checked') : ''} ${x.off ? new Safe('disabled') : ''}>${p.no} ${p.fullName}</label></td><td>${nameCheck(p)}</td><td class="soft small">${x.off || ''}</td></tr>`; })}</tbody></table></div></div>`;
+}
+/** "Add PNR": the usual way. PNR, passengers and flights are saved in one step, or not at all. */
+function pnrDialog(g, segs, info) {
+  var pax = X.byGroup[g.id] || [], sel = (S.sel['g' + g.id] || []), free = pax.filter(function (p) { return !p.bookingId && p.ticketSource !== 'OWN'; });
+  if (!free.length) return toast(t('Every passenger is on a booking'));
+  var d = modal({ title: t('Add PNR: {x}', { x: groupName(g) }), wide: true, submit: t('Save PNR'),
+    body: h`<div class="grid3">${field(t('PNR'), 'pnr', info && info.pnr || '', { req: 1, ltr: 1, max: 6, ph: 'ABC123' })}${field(t('Ticketing deadline'), 'ticketingDeadline', '', { type: 'datetime-local' })}${field(t('Airlines'), 'airline', '', { ltr: 1, max: 40, hint: t('Filled in from the flights when empty') })}</div>
+      ${whoList(pax, function (p) { var off = p.bookingId ? (one('Bookings', p.bookingId) || {}).pnr : p.ticketSource === 'OWN' ? t('Independently purchased') : ''; return { on: !off && (!sel.length || sel.indexOf(p.id) >= 0), off: off }; })}
+      ${segEditor(segs || defaultSegs(g), !segs)}
+      <h3>${t('Fare')}</h3>${fareFields({ airlineLocator: info && info.locator || '' })}<p class="soft small">${t('Passengers on one PNR may pay different fares. After saving, open "Fares and requests" to enter them one by one.')}</p>
+      <div class="grid2">${field(t('Special requests'), 'specialRequests', g.specialRequests, { area: 1 })}${field(t('Internal notes'), 'notes', '', { area: 1 })}</div>`,
+    onSubmit: function (f) {
+      var on = $$('input[name=who]:checked:not(:disabled)', f).map(function (x) { return x.value; }); if (!on.length) throw new Error(t('Choose the passengers on this PNR.'));
+      if (!/^[A-Z0-9]{6}$/i.test(val(f, 'pnr'))) throw new Error(t('A PNR has six letters or digits.'));
+      return change('booking.quick', { groupId: g.id, fields: bookingValues(f), segments: segValues(f), paxIds: on }, { silent: true, done: t('PNR saved') });
+    } });
+  wireAll(d);
+}
+function bookingDialog(g, b) {
+  var x = b || { label: t('Option {n}', { n: count(bookingsOf(g.id), function (k) { return k.status !== 'CANCELLED'; }) + 1 }) }, segs = b ? X.seg[b.id] || [] : defaultSegs(g), e = function (k) { return x[k] === undefined ? '' : x[k]; }, dl = e('ticketingDeadline');
+  modal({ title: (b ? t('Edit {x}', { x: b.pnr || t('itinerary') }) : t('Add an itinerary to compare')) + ': ' + groupName(g), wide: true, submit: t('Save'),
+    body: h`<div class="grid4">${field(t('Name of this option'), 'label', e('label'), { max: 60 })}${field(t('PNR'), 'pnr', e('pnr'), { ltr: 1, max: 6 })}${field(t('Airlines'), 'airline', e('airline'), { ltr: 1, max: 40, ph: 'LY, UA' })}${field(t('Ticketing deadline'), 'ticketingDeadline', dl && dl.length === 10 ? dl + 'T23:59' : dl, { type: 'datetime-local' })}${field(t('Quoted price per passenger'), 'quotedPrice', e('quotedPrice'), { type: 'number', step: '0.01', ltr: 1 })}</div>
+      ${fareFields(x)}${segEditor(segs, false)}<div class="grid2">${field(t('Special requests'), 'specialRequests', e('specialRequests'), { area: 1 })}${field(t('Internal notes'), 'notes', e('notes'), { area: 1 })}</div>`,
+    onSubmit: function (f) { return change('booking.save', { id: b && b.id, version: b && b.version, groupId: g.id, fields: bookingValues(f, b), segments: segValues(f) }, { silent: true, done: t('Saved') }); } });
+}
+function allocateDialog(b) {
+  var g = one('TravelGroups', b.groupId), pax = X.byGroup[g.id] || [], isNew = b.status === 'PROPOSED';
+  var d = modal({ title: isNew ? t('Book this itinerary') : t('Passengers on {pnr}', { pnr: b.pnr }), submit: isNew ? t('Confirm booking') : t('Save'),
+    body: h`${flights(b)}${isNew ? h`<div class="grid2">${field(t('PNR'), 'pnr', b.pnr, { req: 1, ltr: 1, max: 6 })}${field(t('Ticket price per passenger') + ' (' + b.currency + ')', 'confirmedPrice', b.confirmedPrice, { type: 'number', step: '0.01', ltr: 1, hint: b.quotedPrice !== '' ? t('Quoted: {x}', { x: money(b.quotedPrice, b.currency) }) : '' })}</div>` : ''}
+      ${whoList(pax, function (p) { var other = p.bookingId && p.bookingId !== b.id, own = p.ticketSource === 'OWN', on = p.bookingId === b.id; return { on: on || (isNew && !other && !own), off: other ? (one('Bookings', p.bookingId) || {}).pnr : own ? t('Independently purchased') : on && p.ticketNumber ? t('Ticketed') : '' }; })}`,
+    onSubmit: function (f) {
+      var on = $$('input[name=who]:checked', f).map(function (x) { return x.value; }), off = pax.filter(function (p) { return p.bookingId === b.id && on.indexOf(p.id) < 0; }).map(function (p) { return p.id; }), add = on.filter(function (id) { return one('Passengers', id).bookingId !== b.id; });
+      if (isNew) { if (!on.length) throw new Error(t('Choose the passengers on this PNR.')); return change('booking.confirm', { id: b.id, version: b.version, pnr: val(f, 'pnr'), confirmedPrice: val(f, 'confirmedPrice'), paxIds: on }, { silent: true, done: t('Booking confirmed') }); }
+      var c = Promise.resolve(); if (off.length) c = c.then(function () { return change('booking.removePax', { id: b.id, version: b.version, paxIds: off }, { silent: true }); });
+      if (add.length) c = c.then(function () { return change('booking.confirm', { id: b.id, version: one('Bookings', b.id).version, paxIds: add }, { silent: true }); });
+      return c.then(function () { toast(t('Saved')); });
+    } });
+  wireAll(d);
+}
+/** Price, fare and wishes of every passenger on a PNR. An empty field means "same as the booking". */
+function faresDialog(b) {
+  var on = onBooking(b), cols = [['ticketPrice', 'Ticket price', 'number', 96, b.confirmedPrice], ['serviceFee', 'Service fee', 'number', 80, b.serviceFee], ['cabin', 'Cabin', 'cabin', 120, b.cabin], ['bookingClass', 'Class', 'text', 48, b.bookingClass], ['fareBasis', 'Fare basis', 'text', 96, b.fareBasis], ['baggage', 'Baggage', 'text', 92, b.baggage], ['seatRequest', 'Seat request', 'text', 120], ['mealRequest', 'Meal request', 'text', 120], ['accessibility', 'Accessibility', 'text', 140]];
+  modal({ title: t('Fares and requests: {x}', { x: b.pnr }), wide: true, submit: t('Save'), body: h`<p class="soft">${t('Enter only what differs. An empty field takes the value of the PNR, shown in grey. All prices in {c}.', { c: b.currency })}</p><div class="tbl"><table><thead><tr><th>${t('Passenger')}</th>${cols.map(function (c) { return h`<th>${t(c[1])}</th>`; })}</tr></thead><tbody>${on.map(function (p) { return h`<tr data-fare="${p.id}"><td class="nowrap">${p.no} ${p.fullName}</td>${cols.map(function (c) { var name = c[0] + '-' + p.id, label = t(c[1]) + ': ' + p.fullName; return h`<td>${c[2] === 'cabin' ? h`<select class="inp" name="${name}" style="min-width:${c[3]}px" aria-label="${label}">${options(Object.keys(CABIN_TEXT).map(function (k) { return [k, t(CABIN_TEXT[k])]; }), p.cabin, c[4] ? t(CABIN_TEXT[c[4]]) : t('Not stated'))}</select>` : h`<input class="inp" name="${name}" type="${c[2]}" ${c[2] === 'number' ? new Safe('step="0.01" min="0"') : ''} ${['seatRequest', 'mealRequest', 'accessibility'].indexOf(c[0]) < 0 ? new Safe('dir="ltr"') : ''} style="min-width:${c[3]}px" value="${p[c[0]]}" placeholder="${c[4] === undefined ? '' : c[4]}" aria-label="${label}">`}</td>`; })}</tr>`; })}</tbody></table></div>`,
+    onSubmit: function (f) {
+      var items = []; on.forEach(function (p) { var x = {}; cols.forEach(function (c) { var v = val(f, c[0] + '-' + p.id); if (v !== String(p[c[0]])) x[c[0]] = v; }); if (Object.keys(x).length) items.push({ id: p.id, version: p.version, fields: x }); });
+      if (!items.length) return; return change('booking.fares', { id: b.id, items: items }, { silent: true, done: t('Saved') });
+    } });
+}
+/** From the Amadeus screen: paste first, check the flights, then choose the group they belong to. */
+function itineraryDialog() {
+  var gs = X.groups.filter(function (g) { return !waits(g) && ownership(g) !== 'OTHER' && (X.byGroup[g.id] || []).some(function (p) { return !p.bookingId && p.ticketSource !== 'OWN'; }); }).sort(groupSort);
+  modal({ title: t('Paste an itinerary'), wide: true, submit: t('Continue: PNR and passengers'), body: h`<p class="soft">${t('Paste the flight lines from Amadeus. Check and correct them here; nothing is saved until you add the PNR.')}</p>${segEditor([], true)}${field(t('Travel group'), 'gid', '', { opts: gs.map(function (g) { return [g.id, groupName(g) + ', ' + paxCount(X.st[g.id].n)]; }), blank: t('Choose') })}`,
+    onSubmit: function (f, d) {
+      var l = segValues(f), g = one('TravelGroups', val(f, 'gid')); if (!l.length) throw new Error(t('No flight lines were recognised.')); if (!g) throw new Error(t('Choose the travel group.'));
+      var info = { pnr: d.dataset.pnr || '', locator: d.dataset.locator || '' }; setTimeout(function () { needMine(g.id, function (n) { pnrDialog(n, l, info); }); }, 0);
+    } });
+}
+/** Reads the pasted lines into the table of the open window. */
+function readSegments(el) {
+  var d = el.closest('dialog'), r = readAmadeus($('#segPaste', d).value, ''), note = $('#segNote', d), f = $('form', d);
+  if (!r.segs.length) { note.textContent = t('No flight lines were recognised.'); return; }
+  $('#segs tbody', d).innerHTML = put(r.segs.map(segRow)); note.textContent = t('{n} flights read. Check them before saving.', { n: r.segs.length }) + (r.skipped.length ? ' ' + t('Not understood: {x}', { x: r.skipped.join(' | ') }) : '');
+  if (r.pnr) { d.dataset.pnr = r.pnr; if (f.elements.pnr && !f.elements.pnr.value) f.elements.pnr.value = r.pnr; }
+  if (r.locator) { d.dataset.locator = r.locator; if (f.elements.airlineLocator && !f.elements.airlineLocator.value) f.elements.airlineLocator.value = r.locator; }
+  if (f.elements.airline && !f.elements.airline.value) f.elements.airline.value = uniq(r.segs.map(function (s) { return s.airline; })).join(', ');
+  if (f.elements.gid && !f.elements.gid.value) { var hit = X.groups.filter(function (g) { return g.airport === r.segs[0].from && g.outboundDate === r.segs[0].depDate; }); if (hit.length === 1) f.elements.gid.value = hit[0].id; }
+}
+
+/* ---------- backups ---------- */
+function restoreDialog(id) {
+  call('backup.preview', { id: id }).then(function (p) {
+    var l = p.lost, line = function (label, list) { return list.length ? h`<li>${icon('triangle-alert')}<div><b>${label}</b> ${list.slice(0, 12).join(', ')}${list.length > 12 ? ' ' + t('and {n} more', { n: list.length - 12 }) : ''}</div></li>` : ''; }, names = { Passengers: 'Passengers', TravelGroups: 'Travel groups', Bookings: 'Bookings', FlightSegments: 'Flights', DataIssues: 'Data issues', Tasks: 'Tasks' };
+    modal({ title: t('Restore this backup?'), submit: t('Restore'), danger: true, wide: true, body: h`<p>${t('Made by {name} on {when}.', { name: p.by, when: fmtDate(p.ts) + ' ' + new Date(p.ts).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) })} ${p.fromVersion < 2 ? t('It comes from version 1 and is converted.') : ''}</p>
+        <div class="tbl"><table><thead><tr><th></th><th class="num">${t('Now')}</th><th class="num">${t('In the backup')}</th></tr></thead><tbody>${Object.keys(names).map(function (k) { return h`<tr><td>${t(names[k])}</td><td class="num">${p.now[k]}</td><td class="num">${p.backup[k]}</td></tr>`; })}</tbody></table></div>
+        <div><h3>${t('What the restore would undo')}</h3><ul class="checks">${line(t('Passengers added since then:'), l.passengers)}${line(t('PNRs entered since then:'), l.pnrs)}${line(t('Tickets entered since then:'), l.tickets)}${l.agents ? line(t('Groups that change their agent:'), [String(l.agents)]) : ''}${l.changed ? line(t('Passengers with changed details:'), [String(l.changed)]) : ''}</ul>${l.passengers.length + l.pnrs.length + l.tickets.length + l.agents + l.changed ? '' : h`<p class="soft">${t('Nothing important. The backup and the current data are nearly the same.')}</p>`}</div>
+        <p>${t('A copy of the current state is saved first, so this can be undone as well. Afterwards the data is checked.')}</p>${field(t('Type {x} to confirm', { x: 'RESTORE' }), 'confirm', '', { req: 1, ltr: 1 })}`,
+      onSubmit: function (f) {
+        return send('backup.restore', { id: id, rev: p.rev, confirmText: val(f, 'confirm') }).then(function (r) {
+          var c = r.result && r.result.check; S.check = null; toast(c && !c.ok ? t('Restored. The check found {n} points; see Installation check.', { n: c.total }) : t('Backup restored. The data check found no problems.'), c && !c.ok ? 'bad' : ''); return boot(true);
+        });
+      } });
+  }).catch(quiet);
+}
+
+/* ---------- search and notices ---------- */
+function searchDialog() {
+  var d = document.createElement('dialog'), at = 0, hits = []; d.className = 'modal find'; d.setAttribute('aria-label', t('Search everything'));
+  d.innerHTML = h`<input type="search" placeholder="${t('Passenger, PNR, ticket, airport or group')}" aria-label="${t('Search everything')}" autocomplete="off"><ul role="listbox"></ul>`.s;
+  $('#layer').appendChild(d); d.showModal(); d.addEventListener('close', function () { d.remove(); }); d.addEventListener('click', function (e) { if (e.target === d) d.close(); });
+  var inp = $('input', d), ul = $('ul', d);
+  function find() {
+    var q = inp.value.trim().toLowerCase(); at = 0; hits = [];
+    var has = function () { return Array.prototype.join.call(arguments, ' ').toLowerCase().indexOf(q) >= 0; };
+    if (q) {
+      X.bookings.forEach(function (b) { if (b.pnr && has(b.pnr, b.airlineLocator)) hits.push({ i: 'ticket', a: b.pnr, b: groupName(b.groupId) + ', ' + t(BOOKING_TEXT[b.status]), act: 'groupBook', id: b.groupId }); });
+      Object.keys(X.dest).forEach(function (k) { var c = X.dest[k]; if (has(c.code, c.code ? city(c.code) : '', c.country, country(c.country))) hits.push({ i: 'map-pin', a: c.code ? c.code + ' ' + city(c.code) : country(c.country), b: paxCount(c.st.n) + ', ' + groupCount(c.groups.length), act: 'dest', id: k }); });
+      X.groups.forEach(function (g) { if (has(g.id, g.label, groupName(g))) hits.push({ i: 'luggage', a: groupName(g), b: g.id, act: 'openGroup', id: g.id }); });
+      all('Passengers').forEach(function (p) { if (has(p.fullName, p.ticketNumber, p.lastName + '/' + p.firstName, p.id) || String(p.no) === q) { var g = one('TravelGroups', p.groupId); hits.push({ i: 'user', a: p.fullName, b: [t('No.') + ' ' + p.no, country(p.country), p.airport, g && g.agentId ? one('Agents', g.agentId).name : '', p.archived ? t('Archived') : ''].filter(Boolean).join(', '), act: 'pax', id: p.id }); } });
+      hits = hits.slice(0, 30);
+    }
+    paint();
+  }
+  function paint() { ul.innerHTML = (hits.length ? h`${hits.map(function (x, i) { return h`<li><button type="button" class="${i === at ? 'on' : ''}" data-act="${x.act}" data-id="${x.id}" data-tab="${x.tab || ''}" data-close="1">${icon(x.i)}<span><b>${x.a}</b><br><span class="small soft">${x.b}</span></span></button></li>`; })}` : inp.value.trim() ? h`<li class="pad muted">${t('Nothing found.')}</li>` : h`<li class="pad muted">${t('Type a name, a PNR, a ticket number, an airport code or a group number.')}</li>`).s; var on = $('.on', ul); if (on) on.scrollIntoView({ block: 'nearest' }); }
+  inp.addEventListener('input', find); paint();
+  d.addEventListener('keydown', function (e) { if (e.key === 'ArrowDown') { at = Math.min(at + 1, hits.length - 1); paint(); e.preventDefault(); } else if (e.key === 'ArrowUp') { at = Math.max(0, at - 1); paint(); e.preventDefault(); } else if (e.key === 'Enter' && hits[at]) { e.preventDefault(); $('.on', ul).click(); } });
+}
+function noticePop() {
+  var old = $('.pop'); if (old) return old.remove();
+  var l = notices(), el = document.createElement('div'); el.className = 'pop'; el.setAttribute('role', 'region'); el.setAttribute('aria-label', t('Notices'));
+  el.innerHTML = h`<div class="dhead"><h2>${t('Notices')}</h2>${unread().length ? btn('readAll', '', t('Mark all as read'), 'check-check', 's') : ''}</div><ul class="notices">${l.length ? l.slice(0, 60).map(function (n) { return h`<li class="${n.readAt ? '' : 'new'}"><button type="button" data-act="notice" data-id="${n.id}"><span>${noticeText(n)}</span>${n.type === 'COMMENT' || n.type === 'TRANSFER_REQUEST' || n.type === 'ASSIGNED' || n.type === 'TRANSFERRED' || n.type === 'OVERRIDE' ? n.text ? h`<q>${n.text}</q>` : '' : ''}<time>${fmtStamp(n.ts)}</time></button><button type="button" class="btn quiet icon s" data-act="noticeFlip" data-id="${n.id}" aria-label="${n.readAt ? t('Mark as unread') : t('Mark as read')}" title="${n.readAt ? t('Mark as unread') : t('Mark as read')}">${icon(n.readAt ? 'circle' : 'circle-dot')}</button></li>`; }) : h`<li class="pad muted">${t('No notices yet. You are told when a group is given to you, when passengers in your groups change, and when a deadline comes close.')}</li>`}</ul>`.s;
+  $('.top').appendChild(el);
+}
+
+/* ================= 7. Actions ================= */
+function gOf(el) { return one('TravelGroups', el.dataset.id); }
+function idsOf(el) { return uniq((el.dataset.ids || el.dataset.id || '').split(',').filter(Boolean)); }
+var A = {
+  // A filter that came from a figure on the overview ends when the screen is opened from the menu; filters set by hand stay.
+  nav: function (el) { var to = el.dataset.to; if (S.auto[to]) { S.f[to] = {}; S.auto[to] = false; } go(to); }, menu: function () { $('.app').classList.toggle('nav-open'); }, close: function (el) { el.closest('dialog').close(); },
+  sidebar: function () { savePrefs({ sidebar: S.prefs.sidebar === 'closed' ? 'open' : 'closed' }); $('.app').classList.toggle('slim', S.prefs.sidebar === 'closed'); chrome_(); }, more_: function () { S.tab.more = S.tab.more ? '' : 1; rememberFilters(); chrome_(); },
+  group: function (el) { S.tab.group = 'pax'; go('group', el.dataset.id); }, groupBook: function (el) { S.tab.group = 'bookings'; go('group', el.dataset.id); }, dest: function (el) { go('airport', el.dataset.id); },
+  openGroup: function (el) { showGroup(el.dataset.id); },
+  toggle: function (el) { var id = el.dataset.id; S.open[id] = !S.open[id]; if (S.open[id] && id.indexOf('TG-') === 0) visited(id); draw(); }, openAll: function (el) { var l = X.dest[el.dataset.id].groups, on = !l.every(function (g) { return S.open[g.id]; }); l.forEach(function (g) { S.open[g.id] = on; }); draw(); },
+  favorite: function (el) { var k = el.dataset.id, l = S.prefs.favorites || []; savePrefs({ favorites: isFav(k) ? l.filter(function (x) { return x !== k; }) : l.concat(k) }); draw(); },
+  pref: function (el) { var o = {}, k = el.dataset.key; o[k] = k === 'compact' || k === 'email' ? !!el.dataset.value : el.dataset.value; savePrefs(o); draw(); }, compact: function () { savePrefs({ compact: !S.prefs.compact }); draw(); },
+  pax: function (el) { paxDrawer(el.dataset.id); }, paxNew: function () { newPaxDialog(); },
+  tab: function (el) { S.tab[el.dataset.key] = el.dataset.value; if (el.dataset.key === 'settings') S.check = null; rememberFilters(); draw(); },
+  goPax: function (el) { S.f.passengers = {}; S.f.passengers[el.dataset.key] = el.dataset.value; S.auto.passengers = true; go('passengers'); },
+  goGroups: function (el) { S.f.groups = {}; S.tab.groups = el.dataset.tab || 'all'; S.auto.groups = true; go('groups'); }, goDest: function (el) { S.f.destinations = { region: el.dataset.region }; S.auto.destinations = true; go('destinations'); },
+  goReport: function (el) { S.tab.report = el.dataset.id; go('reports'); }, goImport: function () { S.tab.settings = 'import'; go('settings'); },
+  setFilter: function (el) { var s = el.dataset.screen; (S.f[s] = S.f[s] || {})[el.dataset.key] = el.dataset.value; S.auto[s] = false; rememberFilters(); draw(); }, toggleFilter: function (el) { var s = el.dataset.screen, f = S.f[s] = S.f[s] || {}, k = el.dataset.key; f[k] = f[k] === el.dataset.value ? '' : el.dataset.value; S.auto[s] = false; rememberFilters(); draw(); },
+  clearFilters: function () { S.f[S.route.name] = {}; S.tab.logPage = 0; S.auto[S.route.name] = false; rememberFilters(); draw(); },
+  sort: function (el) { var s = S.tab.sort || ['no', 1]; S.tab.sort = [el.dataset.key, s[0] === el.dataset.key ? -s[1] : 1]; draw(); }, more: function (el) { var k = el.dataset.key, n = Number(el.dataset.n || 60); S.tab[k] = (S.tab[k] || (k === 'qUNVERIFIED_NAME' ? 0 : n)) + n; draw(); }, selNone: function (el) { S.sel[el.dataset.key] = []; draw(); },
+  logPage: function (el) { S.tab.logPage = (S.tab.logPage || 0) + Number(el.dataset.step); draw(); },
+  calGo: function (el) { S.tab.calMonth = el.dataset.id; draw(); }, calKind: function (el) { var off = (S.tab.calKinds || '').split(' ').filter(Boolean), k = el.dataset.id; off = off.indexOf(k) >= 0 ? off.filter(function (x) { return x !== k; }) : off.concat(k); S.tab.calKinds = off.length === 4 ? '' : off.join(' '); rememberFilters(); draw(); },
+
+  /* the daily job on a group card */
+  mine: function (el) { var g = gOf(el); change('group.assign', { id: g.id, version: g.version, agentId: S.me.id }, { done: t('Assigned to you') }).catch(function () { }); },
+  give: function (el) { var g = gOf(el), a = one('Agents', el.dataset.agent); change('group.assign', { id: g.id, version: g.version, agentId: a.id }, { done: t('Assigned to {next}', { next: a.name }) }).catch(function () { }); },
+  assign: function (el) { assignDialog(gOf(el)); }, release: function (el) { release(gOf(el)); }, askTransfer: function (el) { askTransfer(gOf(el)); }, stepIn: function (el) { stepInDialog(gOf(el)); },
+  yesTransfer: function (el) { var g = gOf(el); change('group.answerTransfer', { id: g.id, version: g.version, accept: true }, { done: t('Handed over') }).catch(function () { }); }, noTransfer: function (el) { var g = gOf(el); change('group.answerTransfer', { id: g.id, version: g.version, accept: false }, { done: g.transferBy === S.me.id ? t('Request withdrawn') : t('You keep the group') }).catch(function () { }); },
+  start: function (el) { needMine(el.dataset.id, function (g) { setHandling(g, 'IN_PROGRESS'); }); }, finish: function (el) { needMine(el.dataset.id, function (g) { setHandling(g, 'HANDLED'); }); },
+  addPnr: function (el) { var g = gOf(el); if (waits(g)) return toast(t('Bookings open once the passengers have dates and an airport.'), 'bad'); needMine(g.id, function (n) { pnrDialog(n); }); }, tickets: function (el) { var only = el.dataset.only; needMine(el.dataset.id, function (g) { ticketsDialog(g.id, only); }); }, note: function (el) { noteDialog(gOf(el)); },
+  dates: function (el) { var l = (X.byGroup[el.dataset.id] || []).filter(function (p) { return p.ticketing !== 'INDEPENDENT'; }), sel = S.sel['g' + el.dataset.id] || []; fillDialog((sel.length ? l.filter(function (p) { return sel.indexOf(p.id) >= 0; }) : l).map(function (p) { return p.id; }), true); }, airports: function (el) { airportsDialog(gOf(el)); }, visas: function (el) { visasDialog(gOf(el)); },
+  names: function (el) { namesDialog(gOf(el)); }, nmGroup: function (el) { copyCommands(X.byGroup[el.dataset.id] || []); }, nmPax: function (el) { var l = idsOf(el); copyCommands(X.pax.filter(function (p) { return l.indexOf(p.id) >= 0; })); }, nmSelected: function () { copyCommands(nmSel()); },
+  copyNm1: function (el) { var l = X.byGroup[el.dataset.id] || [], ok = l.filter(function (p) { return p.nameVerified; }); copy(nmFormat(ok), t('{n} commands copied. Paste them into Amadeus.', { n: ok.length }) + (l.length - ok.length ? ' ' + t('{n} unverified names were left out.', { n: l.length - ok.length }) : '')); }, copyOne: function (el) { copyCommands([one('Passengers', el.dataset.id)]); },
+  groupIssues: function (el) { S.f.quality = { group: el.dataset.id }; S.auto.quality = true; S.tab.quality = 'OPEN'; go('quality'); }, readItinerary: function () { itineraryDialog(); },
+  split: function (el) { splitDialog(gOf(el)); }, mergeGroups: function (el) { mergeDialog(gOf(el)); }, copyGroup: function (el) { copy(groupSummary(gOf(el)), t('Summary copied')); }, copyDest: function (el) { copy(destSummary(X.dest[el.dataset.id]), t('Summary copied')); },
+
+  /* passengers */
+  fillDetails: function (el) { fillDialog(idsOf(el)); }, useAirport: function (el) { el.closest('form').elements.airport.value = el.dataset.value; }, ownTicket: function (el) { ownTicketDialog(idsOf(el)); },
+  ownTicketOff: function (el) { var p = one('Passengers', el.dataset.id); change('pax.ownTicket', { items: [{ id: p.id, version: p.version }], clear: true }, { done: t('Saved') }).catch(function () { }); },
+  paxArchive: function (el) { var p = one('Passengers', el.dataset.id), d = el.closest('dialog'); modal({ title: t('Archive {name}?', { name: p.fullName }), submit: t('Archive'), danger: true, body: h`<p>${t('The passenger leaves every list and total. The record and its history are kept, and you can restore it from Passengers.')}</p>${field(t('Reason'), 'reason', '', { req: 1, max: 200 })}`, onSubmit: function (f) { return change('pax.archive', { id: p.id, version: p.version, archive: true, reason: val(f, 'reason') }, { silent: true, done: t('Passenger archived') }).then(function () { if (d) d.close(); }); } }); },
+  paxRestore: function (el) { var p = one('Passengers', el.dataset.id), d = el.closest('dialog'); change('pax.archive', { id: p.id, version: p.version, archive: false }, { done: t('Passenger restored') }).then(function () { d.close(); }).catch(function () { }); },
+  keepPax: function (el) { var p = one('Passengers', el.dataset.id); modal({ title: t('Keep {name}', { name: p.fullName }), submit: t('Keep'), body: h`<p>${t('The passenger stays, with every booking and ticket, although the newest workbook does not list this name.')}</p>${field(t('Why does the passenger stay?'), 'note', '', { req: 1, max: 300 })}`, onSubmit: function (f) { return change('pax.source', { items: [{ id: p.id, version: p.version }], note: val(f, 'note') }, { silent: true, done: t('Saved') }); } }); },
+  reviewRemoved: function () { S.tab.quality = 'REMOVED'; go('quality'); },
+
+  /* bookings */
+  bookingNew: function (el) { needMine(el.dataset.id, function (g) { bookingDialog(g); }); }, bookingEdit: function (el) { var b = one('Bookings', el.dataset.id); needMine(b.groupId, function (g) { bookingDialog(g, one('Bookings', b.id)); }); }, allocate: function (el) { allocateDialog(one('Bookings', el.dataset.id)); }, fares: function (el) { faresDialog(one('Bookings', el.dataset.id)); },
+  toTicketing: function (el) { var b = one('Bookings', el.dataset.id), on = !!el.dataset.on; change('booking.ticketing', { id: b.id, version: b.version, on: on }, { done: on ? t('Sent to ticketing') : t('Taken back') }).catch(function () { }); },
+  bookingReject: function (el) { var b = one('Bookings', el.dataset.id); change('booking.cancel', { id: b.id, version: b.version, reason: '' }, { done: t('Marked as not chosen') }).catch(function () { }); },
+  bookingCancel: function (el) { var b = one('Bookings', el.dataset.id), code = b.pnr || b.id; modal({ title: t('Cancel booking {x}?', { x: code }), submit: t('Cancel booking'), danger: true, body: h`<p>${t('This only updates this system. Cancel the PNR in Amadeus as well. The passengers stay in the group without a PNR.')}</p>${field(t('Reason'), 'reason', '', { req: 1, max: 300 })}${field(t('Type {x} to confirm', { x: code }), 'confirm', '', { req: 1, ltr: 1 })}`, onSubmit: function (f) { return change('booking.cancel', { id: b.id, version: b.version, reason: val(f, 'reason'), confirmText: val(f, 'confirm') }, { silent: true, done: t('Booking cancelled') }); } }); },
+  segAdd: function (el) { var d = el.closest('dialog'), l = $$('#segs tbody tr', d), last = l[l.length - 1], from = last ? $('[data-s=to]', last).value : ''; $('#segs tbody', d).insertAdjacentHTML('beforeend', segRow({ direction: last ? $('[data-s=direction]', last).value : 'OUT', from: from }).s); }, segDel: function (el) { el.closest('tr').remove(); }, segRead: function (el) { readSegments(el); },
+
+  /* data quality */
+  accept: function (el) { var i = one('DataIssues', el.dataset.id); change('issue.resolve', { id: i.id, version: i.version, action: 'ACCEPT' }, { done: t('Corrected') }).catch(function () { }); },
+  acceptAll: function (el) { var l = idsOf(el).map(function (id) { return one('DataIssues', id); }); modal({ title: t('Accept {x} for all {n}', { x: l[0].proposedValue, n: l.length }), submit: t('Accept'), body: h`<p>${l.map(issueWho).join(', ')}</p><p class="soft">${t('Workbook value')}: ${l[0].sourceValue}</p>${field(t('Where did this information come from?'), 'note', '', { max: 200 })}`, onSubmit: function (f) { return change('issue.resolve', { items: l.map(function (i) { return { id: i.id, version: i.version }; }), action: 'ACCEPT', note: val(f, 'note') }, { silent: true, done: t('Corrected') }); } }); },
+  dismiss: function (el) { var i = one('DataIssues', el.dataset.id); modal({ title: t('Close without a change'), submit: t('Close issue'), body: h`<p><b>${t(ISSUE_TEXT[i.type][0])}</b>, ${issueWho(i)}</p>${field(t('Why is no change needed?'), 'note', '', { req: 1, area: 1 })}`, onSubmit: function (f) { return change('issue.resolve', { id: i.id, version: i.version, action: 'DISMISS', note: val(f, 'note') }, { silent: true, done: t('Issue closed') }); } }); },
+  issueReopen: function (el) { var i = one('DataIssues', el.dataset.id); change('issue.reopen', { id: i.id, version: i.version }, { done: t('Issue reopened') }).catch(function () { }); }, scan: function () { change('issue.scan', {}, { done: t('Checked. The list is up to date.') }).catch(function () { }); },
+
+  /* tasks and notices */
+  taskNew: function (el) { taskDialog(el.dataset.id); }, bell: noticePop, readAll: function () { change('notes.read', { all: true }).then(function () { var p = $('.pop'); if (p) { p.remove(); noticePop(); } }).catch(function () { }); },
+  notice: function (el) { var n = one('Notifications', el.dataset.id), p = $('.pop'); if (p) p.remove(); if (!n.readAt) change('notes.read', { ids: [n.id] }).catch(function () { }); if (n.groupId && one('TravelGroups', n.groupId)) showGroup(n.groupId); else if (n.type === 'TASK') { S.tab.mywork = 'todo'; S.tab.who = S.me.id; go('mywork'); } },
+  noticeFlip: function (el) { var n = one('Notifications', el.dataset.id); change('notes.read', { ids: [n.id], unread: !!n.readAt }).then(function () { var p = $('.pop'); if (p) { p.remove(); noticePop(); } }).catch(function () { }); },
+
+  /* settings */
+  badTicket: function (el) { badTicketDialog(one('Passengers', el.dataset.id)); }, pendFile: function () { $('#pendFile').click(); }, pendExport: function () { savePending(); }, pendCancel: function () { S.pend = null; draw(); }, pendCheck: pendingConfirm,
+  pickFile: function () { $('#impFile').click(); }, importCancel: function () { S.imp = null; draw(); }, importApply: importApply,
+  person: function (el) { var a = one('Agents', el.dataset.id) || { role: 'AGENT', active: true }; modal({ title: a.id ? a.name : t('Add a person'), submit: t('Save'), body: h`<div class="grid2">${field(t('Name'), 'name', a.name || '', { req: 1, max: 60 })}${field(t('Google account'), 'email', a.email || '', { type: 'email', ltr: 1 })}${field(t('Role'), 'role', a.role, { opts: [['AGENT', t('Agent')], ['ADMIN', t('Administrator')]] })}</div><label class="check"><input type="checkbox" name="active" ${a.active ? new Safe('checked') : ''}>${t('May open the system')}</label><p class="soft small">${t('Administrators can also restore backups, change settings and people, and step into a group with a reason.')}</p>`,
+    onSubmit: function (f) { return change('agent.save', { id: a.id, version: a.version, name: val(f, 'name'), email: val(f, 'email'), role: val(f, 'role'), active: f.elements.active.checked }, { silent: true, done: t('Saved') }).then(function (r) { var s = r.sharing || {}, n = r.result && r.result.openGroups; if (n) toast(t('{n} groups still belong to this person. They can be taken over now.', { n: n })); if (s.failed && s.failed.length) toast(t('Google did not allow the sharing to be changed. Adjust it by hand in the Google Sheet: {x}', { x: s.failed.join(', ') }), 'bad'); }); } }); },
+  backup: function (el) { el.disabled = true; toast(t('Creating a backup. This takes a few seconds.')); change('backup.create', { reason: '' }, { done: t('Backup created') }).catch(function () { el.disabled = false; }); }, restore: function (el) { restoreDialog(el.dataset.id); }, recheck: function () { S.check = null; draw(); },
+  lang: function (el) { var v = el.dataset.value || (S.lang === 'en' ? 'he' : 'en'); S.lang = v; savePrefs({ lang: v }); frame(); draw(); }, theme: function (el) { var v = el.dataset.value || (S.theme === 'dark' ? 'light' : 'dark'); S.theme = v; savePrefs({ theme: v }); frame(); draw(); },
+  search: searchDialog, zoom: function (el) { var k = Number(el.dataset.k), m = S.map, n = Math.max(1, Math.min(9, m.k * k)); m.x = 500 - (500 - m.x) * n / m.k; m.y = 200 - (200 - m.y) * n / m.k; m.k = n; S.mapPlace(); },
+  exportGroup: function (el) { var g = gOf(el); saveXlsx(manifest(X.byGroup[g.id] || []), groupName(g).replace(/[^\p{L}\p{N} -]/gu, '')); }, exportPax: function () { saveXlsx(manifest(passengerList()), t('Passengers')); },
+  exportLog: function () { var f = S.f.log || {}; call('log.query', { q: f.q, user: f.user, action: f.action, from: f.from, to: f.to, size: 5000 }).then(function (r) { saveXlsx({ cols: ['ts:Time', 'userName:User', 'userEmail:Email', 'entity:Record type', 'entityId:Record', 'groupId:Travel group', 'action:Action', 'field:Field', 'previousValue:Previous value', 'newValue:New value', 'note:Note'], rows: r.rows }, t('Activity log')); }).catch(quiet); },
+  report: function (el) { S.tab.report = el.dataset.id; draw(); }, reportXlsx: function () { var r = currentReport(); saveXlsx(r.build(), t(r.title)); }, reportPrint: function () { window.print(); }, reportCopy: function () { var r = currentReport().build(); copy([r.cols.map(function (c) { return colText(c); }).join('\t')].concat(r.rows.map(function (row) { return r.cols.map(function (c) { return String(row[c.split(':')[0]] === undefined ? '' : row[c.split(':')[0]]).replace(/\s+/g, ' '); }).join('\t'); })).join('\n'), t('Copied. Paste it into an email or a sheet.')); }
+};
+/** Shows a group where the daily work happens: its card on the destination page, opened. */
+function showGroup(id) {
+  var g = one('TravelGroups', id); if (!g) return; if (g.archived) return go('group', id);
+  S.open[id] = true; visited(id); S.f.airport = {}; go('airport', destKey(g));
+  var c = document.getElementById('gc-' + id); if (c) { c.scrollIntoView({ block: 'start' }); c.classList.add('flash'); }
+}
+/* ---------- update pending passengers ---------- */
+function loadPending(name, b64) {
+  S.imp = null; S.pend = { name: name }; draw();
+  call('pending.preview', { name: name, base64: b64 }).then(function (plan) {
+    S.pend = { name: name, base64: b64, plan: plan, edit: {}, pick: {} };
+    plan.rows.forEach(function (r) { if (r.state !== 'OK') return; S.pend.edit[r.id] = Object.assign({ outboundDate: r.now.outboundDate, returnDate: r.now.returnDate, airport: r.now.airport, note: r.now.note }, r.edit); S.pend.pick[r.id] = r.pick; });
+    draw();
+  }).catch(function (e) { S.pend = null; draw(); toast(serverText(e), 'bad'); });
+}
+/** First a trial on the server, then a window that says exactly what would happen, then the real thing. */
+function pendingConfirm(el) {
+  var d = S.pend, data = { name: d.name, items: [], held: [], unmatched: count(d.plan.rows, function (r) { return r.state === 'UNMATCHED' || r.state === 'NAME'; }) };
+  d.plan.rows.forEach(function (r) { var x = pendingRow(r); if (Object.keys(x.fields).length) data.items.push({ id: r.id, version: r.version, no: r.no, name: r.name, fields: x.fields }); data.held = data.held.concat(x.held); });
+  el.disabled = true;
+  call('pending.check', data).then(function (r) {
+    el.disabled = false;
+    var line = function (icn, text) { return h`<li>${icon(icn)} ${text}</li>`; };
+    modal({ title: t('Apply these changes?'), submit: t('Apply'), body: h`<ul class="checks">${line('check', t('{n} passengers get new details', { n: r.changed }))}${r.complete ? line('circle-check', t('{n} of them are now complete and can be booked', { n: r.complete })) : ''}${r.waiting ? line('hourglass', t('{n} of them still wait for a date or an airport', { n: r.waiting })) : ''}${r.held ? line('info', t('{n} different values are not taken over and go to Data quality', { n: r.held })) : ''}</ul>
+      ${r.groups.length ? h`<h3>${t('Travel groups after the change')}</h3><ul>${r.groups.map(function (g) { return h`<li>${ltr(g.title.replace(' set aside', ''))}${/ set aside$/.test(g.title) ? ' ' + t('awaiting details') : ''}: ${paxCount(g.n)}</li>`; })}</ul>` : ''}
+      ${r.assigned.length ? h`<h3>${t('Agents')}</h3><ul>${r.assigned.map(function (g) { return h`<li>${ltr(g.title.replace(' set aside', ''))}: ${g.agent}, ${paxCount(g.n)}${g.n > g.listed ? ' (' + t('the whole group, also passengers without an agent in the file') + ')' : ''}</li>`; })}</ul>` : ''}
+      ${r.review.length ? h`<div class="note">${icon('triangle-alert')}<div><b>${t('Not changed, please decide by hand')}</b><ul>${r.review.map(function (g) { return h`<li>${ltr(g.title.replace(' set aside', ''))}: ${g.code === 'OWNED' ? t('the group already belongs to {name}. Use a transfer.', { name: g.owner }) : t('the file names two agents for one travel group.')} ${g.names.join(', ')}</li>`; })}</ul></div></div>` : ''}<p class="soft small">${t('A backup is made first. This can take half a minute.')}</p>`,
+      onSubmit: function () {
+        return change('pending.apply', data, { silent: true }).then(function (x) { var k = x.result || {}; S.pend = null; toast(t('Updated: {n} passengers', { n: k.changed || 0 })); draw(); }, function (e) { if (e.code === 'CONFLICT' || e.code === 'KEPT') loadPendingAgain(); throw e; });
+      } });
+  }).catch(function (e) {
+    el.disabled = false; toast(serverText(e), 'bad');
+    if (e.code === 'CONFLICT') loadPendingAgain();
+  });
+}
+/** Somebody changed one of these passengers. The file is read again, and what was typed here is kept. */
+function loadPendingAgain() {
+  var d = S.pend; if (!d || !d.base64) return;
+  call('pending.preview', { name: d.name, base64: d.base64 }).then(function (plan) { d.plan = plan; plan.rows.forEach(function (r) { if (r.state === 'OK' && !d.edit[r.id]) { d.edit[r.id] = Object.assign({}, r.edit); d.pick[r.id] = r.pick; } }); if (S.pend === d) draw(); }).catch(function () { });
+}
+function importApply(el) {
+  el.disabled = true; var d = S.imp, p = d.plan; setSync('busy'); toast(X.pax.length ? t('Making a backup, then importing. This can take half a minute.') : t('Importing'));
+  send('import.apply', { name: d.name, base64: d.base64, hash: p.hash, rev: p.rev, sign: p.sign, versions: p.versions, choices: d.pick }).then(function (r) {
+    S.imp = null; toast(t('Imported: {a} new, {b} changed', { a: r.result.added, b: r.result.changed }) + (r.result.kept ? ', ' + t('{n} kept as they were', { n: r.result.kept }) : ''));
+    if (r.result.removed) toast(t('{n} passengers are not in this file. Review them under Data quality.', { n: r.result.removed }), 'news');
+    return boot(true).then(function () { if (S.route.name === 'settings' && S.tab.settings === 'import') go('destinations'); });
+  }).catch(function (e) {
+    setSync('ok'); el.disabled = false;
+    if (e.code === 'STALE_PREVIEW') { poll(true); return loadPreview(d.name, d.base64, e.data && e.data.moved); }
+    if (e.code === 'UNKNOWN' || e.code === 'INCOMPLETE') { S.imp = null; boot(true); }
+    toast(serverText(e), 'bad');
+  });
+}
+function loadPreview(name, b64, moved) {
+  S.imp = { name: name }; draw();
+  call('import.preview', { name: name, base64: b64 }).then(function (plan) { var pick = {}; plan.changed.forEach(function (c) { pick[c.id] = c.diffs.filter(function (d) { return d.suggested && !d.approved; }).map(function (d) { return d.field; }); }); S.imp = { name: name, base64: b64, plan: plan, pick: pick, moved: moved }; draw(); }).catch(function (e) { S.imp = null; draw(); toast(serverText(e), 'bad'); });
+}
+function readFile(file, load) {
+  if (!file) return; if (!/\.xlsx$/i.test(file.name)) return toast(t('Choose an Excel file that ends with .xlsx'), 'bad');
+  var r = new FileReader(); r.onload = function () { (load || loadPreview)(file.name, String(r.result).split(',')[1]); }; r.readAsDataURL(file);
+}
+var C = { // change and input events
+  handling: function (el) { var g = gOf(el), v = el.value; el.value = g.handling; setHandling(g, v); },
+  paxHandling: function (el) { var d = el.closest('dialog'), v = el.value; if (!v) return; change('pax.handling', { items: idsOf(el).map(function (id) { return { id: id, version: one('Passengers', id).version }; }), handling: v }, { done: t('Saved') }).then(function () { if (d) d.close(); }).catch(function () { }); },
+  filter: function (el) { var s = el.dataset.screen; (S.f[s] = S.f[s] || {})[el.dataset.key] = el.value; S.auto[s] = false; if (s === 'log') S.tab.logPage = 0; rememberFilters(); clearTimeout(C.timer); C.timer = setTimeout(draw, el.type === 'search' ? 160 : 0); }, filterCheck: function (el) { (S.f[el.dataset.screen] = S.f[el.dataset.screen] || {})[el.dataset.key] = el.checked; draw(); }, tabPick: function (el) { S.tab[el.dataset.key] = el.value; rememberFilters(); draw(); },
+  sel: function (el) { var k = el.dataset.key, l = S.sel[k] || []; S.sel[k] = el.checked ? uniq(l.concat(el.dataset.id)) : l.filter(function (x) { return x !== el.dataset.id; }); draw(); }, selAll: function (el) { S.sel[el.dataset.key] = el.checked ? el.dataset.ids.split(',') : []; draw(); }, selAdd: function (el) { var k = el.dataset.key, l = S.sel[k] || [], ids = el.dataset.ids.split(','); S.sel[k] = el.checked ? uniq(l.concat(ids)) : l.filter(function (x) { return ids.indexOf(x) < 0; }); draw(); },
+  taskDone: function (el) { var x = one('Tasks', el.dataset.id); change('task.state', { items: [{ id: x.id, version: x.version }], done: el.checked }, { done: el.checked ? t('Task ticked off') : t('Task reopened') }).catch(function () { draw(); }); }, taskPriority: function (el) { var x = one('Tasks', el.dataset.id); change('task.save', { id: x.id, version: x.version, fields: { priority: el.value } }, { done: t('Saved') }).catch(function () { draw(); }); },
+  pendingFile: function (el) { readFile(el.files[0], loadPending); el.value = ''; },
+  pendEdit: function (el) { var id = el.dataset.id, f = el.dataset.field, r = S.pend.plan.rows.filter(function (x) { return x.id === id; })[0]; S.pend.edit[id][f] = f === 'airport' ? el.value.trim().toUpperCase() : el.value; r.flags = r.flags.filter(function (x) { return x.field !== f || x.code === 'DIFFERENT' || x.code === 'OTHER_AGENT'; }); S.pend.pick[id][f] = true; delete el.dataset.dirty; draw(); },
+  pendPick: function (el) { S.pend.pick[el.dataset.id][el.dataset.field] = el.checked; delete el.dataset.dirty; draw(); },
+  importFile: function (el) { readFile(el.files[0]); el.value = ''; }, impPick: function (el) { var p = S.imp.pick, l = p[el.dataset.id] = p[el.dataset.id] || []; if (el.checked) l.push(el.dataset.field); else p[el.dataset.id] = l.filter(function (x) { return x !== el.dataset.field; }); draw(); }
+};
+var F = { // forms inside a screen
+  groupPlan: function (f) { var x = {}; ['nextAction', 'dueDate', 'priority', 'specialRequests', 'notes', 'label'].forEach(function (k) { x[k] = val(f, k); }); return change('group.update', { id: f.dataset.id, version: f.dataset.version, fields: x }, { done: t('Plan saved'), form: f }); },
+  comment: function (f) { var x = val(f, 'text'); if (!x) return; return change('group.comment', { id: f.dataset.id, text: x }, { done: t('Note added'), form: f }).then(function () { var n = $('#g-comment'); if (n) n.value = ''; }); },
+  setting: function (f) { return change('setting.save', { key: f.dataset.key, version: f.dataset.version, value: val(f, 'value') }, { done: t('Saved'), form: f }); },
+  names: function (f) { var items = nameItems(f); if (!items.length) return toast(t('Nothing to save.')); return change('pax.names', { items: items }, { done: t('{n} names saved', { n: items.length }), form: f }); }
+};
+function copy(text, done) {
+  text = String(text || '').replace(/[\u2066-\u2069]/g, '');
+  var ok = function () { toast(done); }, old = function () { var a = document.createElement('textarea'); a.value = text; a.style.cssText = 'position:fixed;opacity:0'; ($('dialog[open]') || document.body).appendChild(a); a.select(); var r = false; try { r = document.execCommand('copy'); } catch (e) { r = false; } a.remove(); if (r) ok(); else modal({ title: t('Copy this text'), body: h`<textarea class="inp cmd" rows="10" readonly autofocus>${text}</textarea>` }); };
+  if (!text) return toast(t('Nothing to copy.'), 'bad');
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(ok, old); else old();
+}
+</script>

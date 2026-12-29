@@ -1,0 +1,443 @@
+<script>
+'use strict';
+/**
+ * App.html - the ground floor of the browser part: helpers, data and server calls, and the pieces that screens share.
+ * Files load in this order: App, Screens, Dialogs, Reports, Start.
+ * Shared data lives in Google Sheets only. Nothing operational is kept in browser storage.
+ * Text from passengers, notes and users is always escaped by the h`...` template.
+ */
+/* ================= 1. Helpers ================= */
+var $ = function (sel, root) { return (root || document).querySelector(sel); };
+var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
+
+function Safe(s) { this.s = s; }
+function esc(v) { return String(v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+function put(v) { return v === null || v === undefined || v === false || v === true ? '' : v instanceof Safe ? v.s : Array.isArray(v) ? v.map(put).join('') : esc(v); }
+/** Tagged template that escapes every value unless it came from h`` itself. */
+function h(strings) { var out = strings[0]; for (var i = 1; i < strings.length; i++) out += put(arguments[i]) + strings[i]; return new Safe(out); }
+
+/** English text is the key; Hebrew comes from I18n.html. {name} marks a value. */
+function t(text, vars) {
+  var s = S.lang === 'he' && I18N_HE[text] !== undefined ? I18N_HE[text] : text;
+  return vars ? s.replace(/\{(\w+)\}/g, function (m, k) { return vars[k] !== undefined ? vars[k] : m; }) : s;
+}
+function icon(name, cls) { return new Safe('<svg class="ic ' + (cls || '') + '" viewBox="0 0 24 24" aria-hidden="true">' + (ASSETS.icons[name] || '') + '</svg>'); }
+function ltr(v) { return h`<span class="ltr">${v}</span>`; }
+function by(field) { return function (a, b) { return a[field] < b[field] ? -1 : a[field] > b[field] ? 1 : 0; }; }
+function count(list, test) { return list.filter(test).length; }
+function uniq(list) { return list.filter(function (x, i) { return list.indexOf(x) === i; }); }
+function pct(a, b) { return b ? Math.floor(a / b * 100) : 0; }
+
+function locale() { return S.lang === 'he' ? 'he-IL' : 'en-GB'; }
+function fmtDate(iso, opt) {
+  if (!iso) return '';
+  return new Intl.DateTimeFormat(locale(), Object.assign({ day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }, opt || {})).format(new Date(iso.slice(0, 10) + 'T00:00:00Z'));
+}
+function fmtDay(iso) { return fmtDate(iso, { year: undefined }); }
+function fmtWeek(iso) { return fmtDate(iso, { weekday: 'short', year: undefined }); }
+function fmtStamp(ts) {
+  if (!ts) return '';
+  var d = new Date(ts), mins = Math.round((Date.now() - d) / 60000);
+  if (mins < 1) return t('just now');
+  if (mins < 60) return t('{n} min ago', { n: mins });
+  var o = { hour: '2-digit', minute: '2-digit' };
+  if (d.toDateString() !== new Date().toDateString()) { o.day = 'numeric'; o.month = 'short'; }
+  return new Intl.DateTimeFormat(locale(), o).format(d);
+}
+function today() { var d = new Date(); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+function daysTo(iso) { return Math.round((Date.parse(iso.slice(0, 10)) - Date.parse(today())) / 86400000); }
+function addDays(iso, n) { return new Date(Date.parse(iso) + n * 86400000).toISOString().slice(0, 10); }
+function money(n, cur) { return n === '' || n === undefined || n === null ? '' : new Intl.NumberFormat('en-US', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 }).format(n) + ' ' + (cur || ''); }
+
+/** Same rules as latin_() on the server: passport transliteration, then A-Z only. */
+function latin(s) {
+  var map = { 'Ä': 'AE', 'Ö': 'OE', 'Ü': 'UE', 'ß': 'SS', 'Æ': 'AE', 'Ø': 'OE', 'Å': 'AA', 'Œ': 'OE', 'Þ': 'TH', 'Ð': 'D', 'Đ': 'D', 'Ł': 'L', 'İ': 'I', 'Ñ': 'N' };
+  return String(s || '').normalize('NFC').toUpperCase().replace(/[^A-Z]/g, function (c) { return map[c] !== undefined ? map[c] : c; }).normalize('NFD').replace(/[^A-Z]/g, '');
+}
+function nm1(p) { return 'NM1' + latin(p.lastName) + '/' + latin(p.firstName) + latin(p.middleNames); }
+
+/* ================= 2. State and server ================= */
+var HANDLING = ['UNASSIGNED', 'ASSIGNED', 'IN_PROGRESS', 'AWAITING_INFO', 'AWAITING_APPROVAL', 'HANDLED', 'PROBLEM'];
+var HANDLING_TEXT = { UNASSIGNED: 'Not assigned', ASSIGNED: 'Assigned', IN_PROGRESS: 'In progress', AWAITING_INFO: 'Awaiting information', AWAITING_APPROVAL: 'Awaiting approval', HANDLED: 'Handling completed', PROBLEM: 'Problem / escalation' };
+var TICKETING = ['NOT_BOOKED', 'PARTIALLY_BOOKED', 'BOOKED', 'AWAITING_TICKETING', 'PARTIALLY_TICKETED', 'FULLY_TICKETED', 'INDEPENDENT'];
+var TICKETING_TEXT = { NOT_BOOKED: 'Not booked', PARTIALLY_BOOKED: 'Partially booked', BOOKED: 'Booked', AWAITING_TICKETING: 'Awaiting ticketing', PARTIALLY_TICKETED: 'Partially ticketed', FULLY_TICKETED: 'Fully ticketed', TICKETED: 'Ticketed', INDEPENDENT: 'Independently purchased' };
+var PRIORITY_TEXT = { LOW: 'Low', NORMAL: 'Normal', HIGH: 'High', URGENT: 'Urgent' };
+var BOOKING_TEXT = { PROPOSED: 'Proposal', CONFIRMED: 'Confirmed', TICKETING: 'Sent to ticketing', TICKETED: 'Ticketed', REJECTED: 'Not chosen', CANCELLED: 'Cancelled' };
+var CABIN_TEXT = { ECONOMY: 'Economy', PREMIUM: 'Premium economy', BUSINESS: 'Business', FIRST: 'First' };
+var VISA_TEXT = { APPLIED: 'Applied', APPROVED: 'Approved', REFUSED: 'Refused' };
+var REGION_ORDER = ['NA', 'SA', 'EU', 'AS', 'OC', 'AF'];
+
+var S = { lang: 'en', theme: 'light', me: null, prefs: {}, rev: 0, epoch: 0, T: {}, log: [], ref: null, expected: [], route: { name: 'destinations' }, f: {}, tab: {}, sel: {}, open: {}, sync: 'ok', drag: null, auto: {}, map: { k: 1, x: 0, y: 0 } };
+var X = {}; // indexes rebuilt after every change
+
+function call(action, data) {
+  return new Promise(function (resolve, reject) {
+    google.script.run
+      .withSuccessHandler(function (text) {
+        var r; try { r = JSON.parse(text); } catch (e) { r = { ok: false, error: { code: 'UNKNOWN', message: 'The server sent an unreadable answer. The screen is loading the current data; look at it before you try again.' } }; }
+        if (r.ok) resolve(r.data); else reject(r.error);
+      })
+      .withFailureHandler(function () { reject({ code: 'NETWORK', message: 'No answer from the server. Check the connection. You can safely press the button again: the same change is never saved twice.' }); })
+      .api(action, JSON.stringify(data || {}));
+  });
+}
+
+/**
+ * Every change carries its own number. If the answer gets lost, the request is repeated with the same number, and the
+ * server recognises it. The number is kept until an answer arrives, also when the person presses the button again.
+ */
+var waiting = {};
+function send(action, data) {
+  var key = action + JSON.stringify(Object.assign({}, data, { _op: undefined })), op = waiting[key] || (waiting[key] = 'web-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12));
+  var body = Object.assign({}, data, { _op: op });
+  var settle = function (r) { delete waiting[key]; return r; };
+  return call(action, body).catch(function (e) {
+    if (e.code !== 'NETWORK' && e.code !== 'BUSY') throw e;
+    return new Promise(function (go) { setTimeout(go, 1800); }).then(function () { return call(action, body); });
+  }).then(settle, function (e) { if (['NETWORK', 'UNKNOWN', 'INCOMPLETE'].indexOf(e.code) < 0) delete waiting[key]; throw e; });
+}
+
+/** An older answer never replaces a newer record: the revision number of each row decides. */
+function merge(changes) {
+  Object.keys(changes || {}).forEach(function (n) {
+    if (n === 'ActivityLog') return addLog(changes[n]);
+    var m = S.T[n] || (S.T[n] = new Map());
+    changes[n].forEach(function (r) {
+      var old = m.get(r.id || r.key);
+      if (!old || Number(r.rev || 0) >= Number(old.rev || 0)) m.set(r.id || r.key, r);
+    });
+  });
+}
+function addLog(rows) {
+  var have = {}; S.log.forEach(function (r) { have[r.id] = 1; });
+  S.log = S.log.concat((rows || []).filter(function (r) { return !have[r.id]; })).slice(-400);
+}
+function all(n) { return S.T[n] ? Array.from(S.T[n].values()) : []; }
+function one(n, id) { return S.T[n] ? S.T[n].get(id) : undefined; }
+function setting(k, d) { var r = one('Settings', k); return r && r.value !== '' ? r.value : d; }
+function groupOf(p) { return one('TravelGroups', p.groupId); }
+
+function reindex() {
+  X.pax = all('Passengers').filter(function (p) { return !p.archived; }).sort(function (a, b) { return (a.no || 1e9) - (b.no || 1e9); });
+  X.byGroup = {}; X.pax.forEach(function (p) { (X.byGroup[p.groupId] = X.byGroup[p.groupId] || []).push(p); });
+  X.groups = all('TravelGroups').filter(function (g) { return !g.archived; });
+  X.agents = all('Agents').sort(by('id'));
+  X.bookings = all('Bookings'); X.seg = {};
+  all('FlightSegments').filter(function (s) { return !s.removed; }).sort(function (a, b) { return a.seq - b.seq; }).forEach(function (s) { (X.seg[s.bookingId] = X.seg[s.bookingId] || []).push(s); });
+  X.issues = all('DataIssues').filter(function (i) { return i.state === 'OPEN'; });
+  X.issuesOf = {}; X.issues.forEach(function (i) { (X.issuesOf[i.entityId] = X.issuesOf[i.entityId] || []).push(i); });
+  X.tasks = all('Tasks').filter(function (x) { return x.state === 'OPEN'; });
+  X.tasksOf = {}; X.tasks.forEach(function (x) { (X.tasksOf[x.groupId] = X.tasksOf[x.groupId] || []).push(x); });
+  X.st = {}; X.groups.forEach(function (g) { X.st[g.id] = tally(X.byGroup[g.id] || []); });
+  X.dest = {};
+  X.groups.forEach(function (g) {
+    var key = destKey(g), d = X.dest[key] = X.dest[key] || { key: key, code: g.airport, groups: [], pax: [] };
+    d.groups.push(g); d.pax = d.pax.concat(X.byGroup[g.id] || []);
+  });
+  Object.keys(X.dest).forEach(function (k) {
+    var d = X.dest[k]; if (!d.pax.length) { delete X.dest[k]; return; }
+    d.st = tally(d.pax); d.region = d.pax[0].region; d.country = d.pax[0].country;
+    d.first = d.pax.map(function (p) { return p.outboundDate; }).filter(Boolean).sort()[0] || '';
+    d.tasks = d.groups.reduce(function (n, g) { return n + (X.tasksOf[g.id] || []).length; }, 0);
+  });
+}
+function destKey(g) { return g.airport || 'country:' + g.country; }
+
+/** Counts for any list of passengers. Handling and ticketing are counted apart; each of the two adds up to n. */
+function tally(pax) {
+  var r = { n: pax.length, h: {}, k: {}, agent: {}, free: 0, handled: 0, info: 0, ticketed: 0, own: 0, done: 0, booked: 0, dates: 0, airport: 0 };
+  pax.forEach(function (p) {
+    var g = groupOf(p) || {};
+    r.h[p.handling] = (r.h[p.handling] || 0) + 1; r.k[p.ticketing] = (r.k[p.ticketing] || 0) + 1;
+    r.agent[g.agentId || ''] = (r.agent[g.agentId || ''] || 0) + 1;
+    if (!g.agentId) r.free++;
+    if (p.handling === 'HANDLED') r.handled++;
+    if (p.handling === 'AWAITING_INFO' || missingInfo(p)) r.info++;
+    if (p.ticketing === 'TICKETED') r.ticketed++;
+    if (p.ticketing === 'INDEPENDENT') r.own++;
+    if (['BOOKED', 'AWAITING_TICKETING', 'TICKETED'].indexOf(p.ticketing) >= 0) r.booked++;
+    if (!p.outboundDate || !p.returnDate) r.dates++;
+    if (!p.airport) r.airport++;
+  });
+  r.done = r.ticketed + r.own;
+  return r;
+}
+function missingInfo(p) { return p.ticketing !== 'INDEPENDENT' && (!p.outboundDate || !p.returnDate || !p.airport); }
+
+/** MINE: I work on it. FREE: nobody does. OTHER: a colleague does, and the server will refuse my changes. */
+function ownership(g) {
+  if (!g || !g.agentId) return 'FREE';
+  if (g.agentId === S.me.id) return 'MINE';
+  var a = one('Agents', g.agentId); return a && a.active ? 'OTHER' : 'FREE';
+}
+function isAdmin() { return S.me.role === 'ADMIN'; }
+
+/** Sends a change, merges the answer and redraws. A conflict or a colleague's group opens a window instead of failing silently. */
+function change(action, data, opt) {
+  opt = opt || {};
+  setSync('busy');
+  return send(action, data).then(function (r) {
+    if (r.reload) { setSync('ok'); if (opt.done) toast(opt.done); return boot(true).then(function () { return r; }); }
+    var gap = r.baseRev !== S.rev;
+    merge(r.changes);
+    if (!gap) S.rev = r.rev;
+    if (opt.form) $$('[id]', opt.form).forEach(function (x) { var now = document.getElementById(x.id); if (now) delete now.dataset.dirty; }); // saved, so the fields may refresh
+    setSync('ok'); reindex(); draw();
+    if (gap) poll(true);
+    if (opt.done) toast(opt.done);
+    return r;
+  }).catch(function (e) {
+    setSync(e.code === 'NETWORK' ? 'off' : 'ok');
+    if (e.code === 'CONFLICT') {
+      var c = {}; c[e.data.table] = [e.data.current]; var before = one(e.data.table, e.data.current.id);
+      merge(c); reindex(); draw();
+      return conflictDialog(action, data, opt, e, before);
+    }
+    if (e.code === 'NOT_OWNER' && e.data && e.data.groupId && !data._override) return ownerDialog(action, data, opt, e);
+    if (e.code === 'UNKNOWN' || e.code === 'INCOMPLETE') setTimeout(function () { boot(true); }, 1200);
+    if (opt.silent) throw e;
+    toast(serverText(e), 'bad'); draw();
+    throw e;
+  });
+}
+function serverText(e) {
+  var m = e.message || '', exact = t(m);
+  if (exact !== m || S.lang === 'en') return exact;
+  // Messages that carry a value: "Flight 2: enter the departure date."
+  var best = 0; // the most specific wording wins
+  return Object.keys(I18N_HE).reduce(function (hit, k) {
+    if (k.indexOf('{') < 0 || k.length <= best) return hit;
+    var names = [], re = new RegExp('^' + k.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\{(\w+)\}/g, function (x, n) { names.push(n); return '(.+?)'; }) + '$'), x = re.exec(m);
+    if (!x) return hit;
+    best = k.length; var v = {}; names.forEach(function (n, i) { v[n] = x[i + 1]; });
+    return t(k, v);
+  }, '') || m;
+}
+
+/* Every open screen asks for news every few seconds. A quiet answer costs almost nothing. */
+var pollTimer = null, polling = false, failures = 0;
+function schedule() { clearTimeout(pollTimer); if (!document.hidden) pollTimer = setTimeout(poll, Math.min(120, Number(setting('POLL_SECONDS', 10)) * Math.pow(2, failures)) * 1000); }
+function poll(force) {
+  if (polling) return; polling = true;
+  var epoch = S.epoch, since = S.rev;
+  call('poll', { since: since }).then(function (r) {
+    failures = 0; if (S.sync === 'off') setSync('ok');
+    if (epoch !== S.epoch) return; // the data was loaded again in the meantime, so this answer is out of date
+    if (r.reload) return boot(true);
+    if (r.changes && r.rev >= since) {
+      var fresh = (r.changes.Notifications || []).filter(function (n) { return !n.readAt && !one('Notifications', n.id); });
+      merge(r.changes); addLog(r.log); S.rev = Math.max(S.rev, r.rev);
+      reindex(); draw(); announce(fresh);
+    }
+  }).catch(function (e) {
+    if (e.code === 'DENIED' || e.code === 'NEEDS_UPDATE' || e.code === 'NO_IDENTITY') return denied(e);
+    failures = Math.min(failures + 1, 4); setSync('off');
+  }).then(function () { polling = false; schedule(); });
+}
+function announce(list) {
+  list.slice(-3).forEach(function (n) { toast(noticeText(n), 'news', n.groupId && one('TravelGroups', n.groupId) ? { text: t('Open'), act: 'group', id: n.groupId } : null); });
+}
+var NOTICE_TEXT = { ASSIGNED: '{who} assigned this group to you', TRANSFERRED: '{who} transferred this group to you', TRANSFER_REQUEST: '{who} asks you for this group', TRANSFER_DECLINED: '{who} keeps this group', RELEASED: '{who} released this group', NEW_PASSENGER: '{n} new passengers in your group',
+  PASSENGER_CHANGED: '{who} changed passenger details in your group', DEADLINE: 'A ticketing deadline is close', URGENT: '{who} marked this group as urgent', NEW_ISSUE: 'New data problem: {text}', COMMENT: '{who} wrote a note', OVERRIDE: '{who} stepped in as administrator', TASK: '{who} gave you a task: {text}' };
+function noticeText(n) {
+  var text = n.type === 'NEW_ISSUE' && ISSUE_TEXT[n.text] ? t(ISSUE_TEXT[n.text][0]) : n.text;
+  return t(NOTICE_TEXT[n.type] || n.type, { who: n.fromName, n: n.count, text: text }) + (n.groupId ? ': ' + groupName(n.groupId) : '');
+}
+function notices() { return all('Notifications').sort(function (a, b) { return a.id < b.id ? 1 : -1; }); }
+function unread() { return notices().filter(function (n) { return !n.readAt; }); }
+
+function setSync(v) {
+  S.sync = v; var el = $('.live'), bar = $('#offline'); if (bar) bar.hidden = v !== 'off';
+  if (!el) return;
+  el.className = 'live ' + (v === 'ok' ? '' : v);
+  $('span', el).textContent = v === 'busy' ? t('Saving') : v === 'off' ? t('Offline, retrying') : t('Saved');
+}
+
+/* ---------- personal preferences ---------- */
+var prefTimer = null, prefNext = {};
+function savePrefs(o) {
+  Object.assign(S.prefs, o); Object.assign(prefNext, o); clearTimeout(prefTimer);
+  prefTimer = setTimeout(function () { var p = prefNext; prefNext = {}; call('prefs.save', p).catch(function () { }); }, 900);
+}
+/** Filters and sorting come back the next time. Free text searches do not. */
+var KEEP_FILTERS = ['destinations', 'groups', 'passengers', 'mywork', 'calendar', 'kanban'];
+function rememberFilters() {
+  var out = { f: {}, tab: {} };
+  KEEP_FILTERS.forEach(function (k) { if (S.auto[k]) return; var f = Object.assign({}, S.f[k]); delete f.q; Object.keys(f).forEach(function (x) { if (!f[x]) delete f[x]; }); if (Object.keys(f).length) out.f[k] = f; });
+  ['dest', 'destSort', 'cal', 'calKinds', 'more'].forEach(function (k) { if (S.tab[k]) out.tab[k] = S.tab[k]; });
+  if (JSON.stringify(out) !== JSON.stringify(S.prefs.filters || { f: {}, tab: {} })) savePrefs({ filters: out });
+}
+function visited(gid) { var l = [gid].concat((S.prefs.recent || []).filter(function (x) { return x !== gid; })).slice(0, 10); if (l.join() !== (S.prefs.recent || []).join()) savePrefs({ recent: l }); }
+function isFav(key) { return (S.prefs.favorites || []).indexOf(key) >= 0; }
+
+/* ================= 3. Shared pieces ================= */
+function cvar(status) { return new Safe('--c:var(--s-' + status + ')'); }
+function handTag(s) { return h`<span class="st" style="${cvar(s)}">${t(HANDLING_TEXT[s] || s)}</span>`; }
+var TICKET_TONE = { NOT_BOOKED: '', PARTIALLY_BOOKED: 'info', BOOKED: 'info', AWAITING_TICKETING: 'warn', PARTIALLY_TICKETED: 'part', FULLY_TICKETED: 'ok', TICKETED: 'ok', INDEPENDENT: 'own' };
+/** The ticketing status always has the ticket icon and a frame, so it is never mistaken for the handling status. */
+function tickTag(s, st) { return h`<span class="tk ${TICKET_TONE[s] || ''}">${icon(s === 'FULLY_TICKETED' || s === 'TICKETED' ? 'ticket-check' : 'ticket')}${t(TICKETING_TEXT[s] || s)}${st ? h` <b class="ltr">${st.ticketed}/${st.n - st.own}</b>` : ''}</span>`; }
+function agentIndex(id) { var i = X.agents.findIndex(function (a) { return a.id === id; }); return i < 0 ? 2 : Math.min(i, 2); }
+function avatar(name, idx) { return h`<span class="av" style="--c:var(--agent-${idx})" aria-hidden="true">${String(name || '?').split(' ').map(function (w) { return w[0]; }).slice(0, 2).join('')}</span>`; }
+function agentTag(id) {
+  var a = one('Agents', id);
+  return a ? h`<span class="who">${avatar(a.name, agentIndex(id))}${a.name}</span>` : h`<span class="who muted"><span class="av none" aria-hidden="true">?</span>${t('No agent')}</span>`;
+}
+function first(name) { return String(name || '').split(' ')[0]; }
+function country(name) {
+  if (S.lang !== 'he') return name;
+  var iso = Object.keys(S.ref.countries).filter(function (k) { return S.ref.countries[k][0] === name; })[0];
+  try { return iso ? new Intl.DisplayNames(['he'], { type: 'region' }).of(iso) : name; } catch (e) { return name; }
+}
+function region(code) { return S.ref.regions[code] ? t(S.ref.regions[code]) : t('No region'); }
+function place(code) { return S.ref.airports[code] || S.ref.airports[S.ref.codeProposals[code]] || null; }
+function city(code) { var a = place(code); return a ? a[0].replace(' (' + code + ')', '') : t('Unknown airport'); }
+function waits(g) { return g.type === 'PENDING'; }
+/** What the workbook expects for a country without an allocation: [{ code: "GRU", count: 2 }, ...] */
+function expectedAirports(name) { var c = S.expected.filter(function (x) { return x.name === name; })[0]; return c ? c.airports.filter(function (a) { return a.code; }) : []; }
+function groupName(id) {
+  var g = typeof id === 'string' ? one('TravelGroups', id) : id;
+  if (!g) return id;
+  // In Hebrew the airport code is isolated, otherwise it would swallow the day number next to it.
+  return (g.airport ? (S.lang === 'he' ? '\u2068' + g.airport + '\u2069' : g.airport) : country(g.country)) + ' ' + (g.outboundDate ? fmtDay(g.outboundDate) + ' - ' + fmtDay(g.returnDate) : t('awaiting details')) + (g.label ? ' (' + g.label + ')' : '');
+}
+function bookingsOf(gid) { return X.bookings.filter(function (b) { return b.groupId === gid; }); }
+/** A ticket number as text. A number that does not count (see Data quality) says so wherever it appears. */
+function ticketNo(p) { return !p.ticketNumber ? '' : h`${ltr(p.ticketNumber)}${p.ticketing === 'TICKETED' || p.ticketing === 'INDEPENDENT' ? '' : h` <span class="tag bad">${t('not counted')}</span>`}`; }
+function live(b) { return ['CONFIRMED', 'TICKETING', 'TICKETED'].indexOf(b.status) >= 0; }
+function toTicket(b) { return b.status === 'CONFIRMED' || b.status === 'TICKETING'; }
+function onBooking(b) { return X.pax.filter(function (p) { return p.bookingId === b.id; }); }
+function pnrs(gid) { return uniq(bookingsOf(gid).filter(function (b) { return live(b) && b.pnr; }).map(function (b) { return b.pnr; })); }
+/** Earliest open ticketing deadline of a group. */
+function deadline(gid) { return bookingsOf(gid).filter(function (b) { return toTicket(b) && b.ticketingDeadline; }).map(function (b) { return b.ticketingDeadline; }).sort()[0] || ''; }
+function dueTag(iso, label) {
+  if (!iso) return '';
+  var n = daysTo(iso), warn = Number(setting('DEADLINE_WARN_DAYS', 3));
+  var text = n < 0 ? t('{n} days late', { n: -n }) : n === 0 ? t('today') : n === 1 ? t('tomorrow') : fmtDay(iso);
+  return h`<span class="tag ${n < 0 ? 'bad' : n <= warn ? 'warn' : ''}">${icon(n < 0 ? 'octagon-alert' : 'calendar-clock')}${label ? label + ': ' : ''}${text}${iso.length > 10 ? ' ' + iso.slice(11) : ''}</span>`;
+}
+/** The handling status as a menu for the owner, as plain text for everybody else. */
+function handPick(g, id) {
+  if (ownership(g) !== 'MINE') return handTag(g.handling);
+  return h`<span class="pick" style="${cvar(g.handling)}"><select id="${id || 'hd'}-${g.id}" data-change="handling" data-id="${g.id}" aria-label="${t('Handling status')}: ${groupName(g)}">${HANDLING.slice(1).filter(function (s) { return !(s === 'HANDLED' && waits(g)) || s === g.handling; }).map(function (s) { return h`<option value="${s}" ${s === g.handling ? new Safe('selected') : ''}>${t(HANDLING_TEXT[s])}</option>`; })}</select>${icon('chevron-down')}</span>`;
+}
+function bar(n, of, tone, label) { return h`<span class="bar ${tone}" role="img" aria-label="${label}: ${n} / ${of}"><i style="width:${of ? n / of * 100 : 0}%"></i></span>`; }
+function meterRow(label, n, of, tone) { return h`<span class="mrow"><span>${label}</span>${bar(n, of, tone, label)}<b class="ltr">${n}/${of}</b></span>`; }
+function paxCount(n) { return n === 1 ? t('1 passenger') : t('{n} passengers', { n: n }); }
+function groupCount(n) { return n === 1 ? t('1 group') : t('{n} groups', { n: n }); }
+function datesRow(g) { return g.outboundDate ? h`<span class="dates">${fmtDay(g.outboundDate)}${icon('arrow-right', 'flip')}${fmtDay(g.returnDate)}</span>` : waitTags(g); }
+/** "Awaiting travel dates" and "Airport not allocated": what keeps passengers out of a travel group. */
+function waitTags(g) {
+  var pax = X.byGroup[g.id] || [], n = pax.length, d = count(pax, function (p) { return !p.outboundDate || !p.returnDate; }), a = count(pax, function (p) { return !p.airport; }), out = [];
+  if (d) out.push(h`<span class="tag wait">${icon('hourglass')}${d === n ? t('Awaiting travel dates') : t('Awaiting travel dates: {n}', { n: d })}</span>`);
+  if (a) out.push(h`<span class="tag wait">${icon('map-pin')}${a === n ? t('Airport not allocated') : t('Airport not allocated: {n}', { n: a })}</span>`);
+  if (!out.length && waits(g)) out.push(h`<span class="tag warn">${icon('triangle-alert')}${pax.some(function (p) { return p.returnDate < p.outboundDate; }) ? t('Return before departure') : t('Airport does not match the country')}</span>`);
+  return h`<span class="row tight">${out}</span>`;
+}
+function waitText(pax) {
+  var parts = []; if (pax.some(function (p) { return !p.outboundDate || !p.returnDate; })) parts.push(t('Awaiting travel dates')); if (pax.some(function (p) { return !p.airport; })) parts.push(t('Airport not allocated'));
+  return parts.join(', ') || t('Details to check');
+}
+function options(list, value, blank) {
+  return h`${blank !== undefined ? h`<option value="">${blank}</option>` : ''}${list.map(function (o) { return h`<option value="${o[0]}" ${String(o[0]) === String(value === undefined ? '' : value) ? new Safe('selected') : ''}>${o[1]}</option>`; })}`;
+}
+function filterSelect(screen, key, label, list) {
+  var v = (S.f[screen] || {})[key] || '';
+  return h`<select class="inp ${v ? 'on' : ''}" id="f-${screen}-${key}" data-change="filter" data-screen="${screen}" data-key="${key}" aria-label="${label}">${options(list, v, label)}</select>`;
+}
+function filterText(screen, label) { return h`<input class="inp q" type="search" id="f-${screen}-q" data-input="filter" data-screen="${screen}" data-key="q" value="${(S.f[screen] || {}).q || ''}" placeholder="${label}" aria-label="${label}">`; }
+function seg(key, value, list, label) { return h`<div class="seg" role="group" aria-label="${label || ''}">${list.map(function (x) { return h`<button type="button" data-act="tab" data-key="${key}" data-value="${x[0]}" aria-pressed="${value === x[0] ? 'true' : 'false'}">${x[2] ? icon(x[2]) : ''}${x[1]}</button>`; })}</div>`; }
+function tabs(key, value, list) { return h`<div class="tabs no-print" role="tablist">${list.map(function (x) { return h`<button type="button" role="tab" data-act="tab" data-key="${key}" data-value="${x[0]}" aria-selected="${value === x[0] ? 'true' : 'false'}">${x[3] ? icon(x[3]) : ''}${x[1]}${x[2] !== undefined && x[2] !== '' ? h` <span class="muted">${x[2]}</span>` : ''}</button>`; })}</div>`; }
+function clearButton(screen) { return filtersOn(screen) ? h`<button type="button" class="btn quiet s" data-act="clearFilters">${icon('x')}${t('Clear filters')}</button>` : ''; }
+var agentOptions = function () { return X.agents.map(function (a) { return [a.id, a.name]; }).concat([['none', t('No agent')]]); };
+var handlingOptions = function () { return HANDLING.map(function (s) { return [s, t(HANDLING_TEXT[s])]; }); };
+var ticketingOptions = function () { return TICKETING.map(function (s) { return [s, t(TICKETING_TEXT[s])]; }); };
+var regionOptions = function () { return REGION_ORDER.map(function (r) { return [r, region(r)]; }); };
+var destOptions = function () { return Object.keys(X.dest).sort().map(function (k) { return [k, X.dest[k].code ? X.dest[k].code + ' ' + city(X.dest[k].code) : country(X.dest[k].country)]; }); };
+function dateOptions(field) { return uniq(X.pax.map(function (p) { return p[field]; }).filter(Boolean)).sort().map(function (d) { return [d, fmtDate(d)]; }); }
+
+/** Shared filters for groups: used by Travel groups, My work and the board. */
+function groupFilters(screen, skip) {
+  skip = skip || [];
+  return h`<div class="filters">${filterText(screen, t('Search airport, name, PNR or group'))}
+    ${skip.indexOf('handling') < 0 ? filterSelect(screen, 'handling', t('Every handling status'), handlingOptions()) : ''}
+    ${filterSelect(screen, 'ticketing', t('Every ticketing status'), ticketingOptions())}
+    ${skip.indexOf('agent') < 0 ? filterSelect(screen, 'agent', t('Every agent'), agentOptions()) : ''}
+    ${filterSelect(screen, 'region', t('Every region'), regionOptions())}${filterSelect(screen, 'dest', t('Every airport'), destOptions())}
+    ${filterSelect(screen, 'priority', t('Every priority'), Object.keys(PRIORITY_TEXT).map(function (p) { return [p, t(PRIORITY_TEXT[p])]; }))}
+    ${filterSelect(screen, 'out', t('Outbound date'), dateOptions('outboundDate'))}${filterSelect(screen, 'ret', t('Return date'), dateOptions('returnDate'))}
+    ${clearButton(screen)}</div>`;
+}
+function filtersOn(screen) { var f = S.f[screen] || {}; return Object.keys(f).some(function (k) { return f[k]; }); }
+function groupMatches(g, f) {
+  var pax = X.byGroup[g.id] || [];
+  if (f.handling && g.handling !== f.handling) return false;
+  if (f.ticketing && g.ticketing !== f.ticketing) return false;
+  if (f.agent && (f.agent === 'none' ? g.agentId : g.agentId !== f.agent)) return false;
+  if (f.region && !pax.some(function (p) { return p.region === f.region; })) return false;
+  if (f.dest && destKey(g) !== f.dest) return false;
+  if (f.priority && g.priority !== f.priority) return false;
+  if (f.out && g.outboundDate !== f.out) return false;
+  if (f.ret && g.returnDate !== f.ret) return false;
+  if (!f.q) return true;
+  var q = f.q.toLowerCase();
+  return [g.id, g.airport, g.airport ? city(g.airport) : '', g.country, g.label, g.nextAction].concat(pnrs(g.id), pax.map(function (p) { return p.fullName + ' ' + p.country + ' ' + country(p.country); })).join(' ').toLowerCase().indexOf(q) >= 0;
+}
+function groupSort(a, b) { return (a.outboundDate || '9') < (b.outboundDate || '9') ? -1 : (a.outboundDate || '9') > (b.outboundDate || '9') ? 1 : (destKey(a) < destKey(b) ? -1 : 1); }
+function visa(p) { return p.visa === 'Y' ? h`<span class="tag ${p.visaStatus === 'APPROVED' ? 'ok' : p.visaStatus === 'REFUSED' ? 'bad' : 'warn'}">${icon(p.visaStatus === 'APPROVED' ? 'badge-check' : 'badge-alert')}${p.visaStatus ? t('Visa') + ': ' + t(VISA_TEXT[p.visaStatus]) : t('Visa required')}</span>` : p.visa === 'N' ? h`<span class="soft">${t('Not required')}</span>` : h`<span class="tag">${t('Not stated')}</span>`; }
+function nameCheck(p) { return p.nameVerified ? h`<span class="tag ok">${icon('badge-check')}${t('Verified')}</span>` : h`<span class="tag ${p.nameConfidence === 'ambiguous' ? 'warn' : ''}">${p.nameConfidence === 'ambiguous' ? t('Unclear order') : t('Not verified')}</span>`; }
+
+/** Requests that matter when booking, each once, with the number of passengers who share it. */
+function requestsOf(g) {
+  var pax = X.byGroup[g.id] || [], seen = {}, out = [];
+  var add = function (text, ic) { text = String(text || '').trim(); if (!text) return; if (!seen[text]) { seen[text] = { text: text, n: 0, ic: ic }; out.push(seen[text]); } seen[text].n++; };
+  if (g.specialRequests) add(g.specialRequests, 'flag');
+  pax.forEach(function (p) { add(p.accessibility, 'accessibility'); });
+  pax.forEach(function (p) { add(p.note, 'message-square'); });
+  pax.forEach(function (p) { add(p.seatRequest && t('Seat') + ': ' + p.seatRequest, 'message-square'); add(p.mealRequest && t('Meal') + ': ' + p.mealRequest, 'message-square'); });
+  return out;
+}
+
+/* ---------- activity in words ---------- */
+var FIELD_TEXT = { agentId: 'Agent', status: 'Booking status', handling: 'Handling', ticketing: 'Ticketing', visaStatus: 'Visa follow-up', seatRequest: 'Seat request', mealRequest: 'Meal request', accessibility: 'Accessibility', ticketPrice: 'Ticket price', cabin: 'Cabin', bookingClass: 'Class', fareBasis: 'Fare basis', baggage: 'Baggage', airlineLocator: 'Airline locator', sourceState: 'State in the workbook', title: 'Task', priority: 'Priority', nextAction: 'Next action', dueDate: 'Follow up on', notes: 'Internal notes', specialRequests: 'Special requests', label: 'Label', fullName: 'Name', country: 'Country', airport: 'Departure airport',
+  outboundDate: 'Outbound date', returnDate: 'Return date', outboundTime: 'Outbound time', returnTime: 'Return time', visa: 'Visa', note: 'Requests', internalNotes: 'Internal notes', passportExpiry: 'Passport expiry', lastName: 'Last name', firstName: 'First name',
+  middleNames: 'Middle names', passportName: 'Passport name', nameVerified: 'Name verified', ticketNumber: 'Ticket number', bookingId: 'Booking', groupId: 'Travel group', pnr: 'PNR', airline: 'Airline', quotedPrice: 'Quoted price', confirmedPrice: 'Ticket price', currency: 'Currency',
+  serviceFee: 'Service fee', ticketingDeadline: 'Ticketing deadline', archived: 'Archived', no: 'Number', name: 'Name', dates: 'Travel dates', total: 'Total', airports: 'Airports', email: 'Email', role: 'Role', active: 'Active', value: 'Value', ticketSource: 'Ticket' };
+function fieldText(f) { return FIELD_TEXT[f] ? t(FIELD_TEXT[f]) : f; }
+function valueText(field, v) {
+  if (v === '' || v === undefined || v === null) return t('empty');
+  if (field === 'handling') return t(HANDLING_TEXT[v] || v);
+  if (field === 'ticketing') return t(TICKETING_TEXT[v] || v);
+  if (field === 'status') return t(BOOKING_TEXT[v] || v);
+  if (field === 'visaStatus') return t(VISA_TEXT[v] || v);
+  if (field === 'visa') return t(v === 'Y' ? 'Visa required' : v === 'N' ? 'Not required' : v);
+  if (field === 'cabin') return t(CABIN_TEXT[v] || v);
+  if (field === 'country') return country(v);
+  if (field === 'priority') return t(PRIORITY_TEXT[v] || v);
+  if (field === 'agentId') { var a = one('Agents', v); return a ? a.name : v; }
+  if (v === 'true' || v === true) return t('Yes'); if (v === 'false' || v === false) return t('No');
+  return /^\d{4}-\d{2}-\d{2}$/.test(v) ? fmtDate(v) : String(v);
+}
+var ACTION_TEXT = { ASSIGN: 'Assigned to {next}', TRANSFER: 'Transferred from {prev} to {next}', RELEASE: 'Released by {prev}', STATUS: 'Status: {prev} to {next}', HANDLING: 'Handling: {prev} to {next}', TICKETING: 'Ticketing: {prev} to {next}', TRANSFER_REQUEST: '{next} asked for this group', TRANSFER_DECLINED: 'Transfer to {next} declined', ADMIN_OVERRIDE: 'Administrator stepped in', COMMENT: 'Note', GROUP_CREATED: 'Group created', GROUP_CLOSED: 'Group closed', GROUP_REOPENED: 'Group reopened',
+  GROUP_MOVED: 'Moved to {next}', SPLIT: 'Group split', MERGE: 'Groups merged into {next}', PASSENGER_ADDED: 'Passenger added: {next}', PASSENGER_ARCHIVED: 'Passenger archived', PASSENGER_RESTORED: 'Passenger restored', NAME_VERIFIED: 'Name verified', NAME_EDITED: 'Name edited',
+  TICKETED: 'Passenger ticketed', TICKET_REMOVED: 'Ticket removed', PASSENGER_HANDLING: 'Passenger handling: {prev} to {next}', OWN_TICKET: 'Independently purchased ticket', OWN_TICKET_REMOVED: 'Independent ticket mark removed', AIRPORT_ALLOCATED: 'Airport allocated', CORRECTION: 'Approved correction', FARE_UPDATE: 'Fare or request changed', NOT_IN_FILE: 'Not in the newest workbook', BACK_IN_FILE: 'Back in the workbook', KEPT_AFTER_REMOVAL: 'Kept although not in the workbook', TASK_ADDED: 'Task added: {next}', TASK_DONE: 'Task ticked off', TASK_REOPENED: 'Task reopened', TASK_CHANGED: 'Task changed', EXPORT: 'Exported to Excel: {next}', BACKUP_EXPIRED: 'Old backup removed', RECOVERED: 'Interrupted change completed', MIGRATED: 'Updated to database version {next}', BOOKING_ADDED: 'Proposal added: {next}', BOOKING_CONFIRMED: 'Booking confirmed', BOOKING_CANCELLED: 'Booking cancelled', BOOKING_STATUS: 'Booking: {prev} to {next}',
+  BOOKING_MOVED: 'Booking moved with the group', PNR_ALLOCATED: 'Passenger added to a PNR', PNR_REMOVED: 'Passenger taken off a PNR', FLIGHT_ADDED: 'Flight added: {next}', FLIGHT_CHANGED: 'Flight changed: {next}', FLIGHT_REMOVED: 'Flight removed: {prev}', ISSUE_FIXED: 'Data corrected',
+  ISSUE_DISMISSED: 'Issue closed with a note', ISSUE_REOPENED: 'Issue reopened', IMPORT: 'Excel import: {next}', IMPORT_UPDATE: 'Updated from Excel', IMPORT_KEPT: 'Kept instead of the new Excel value', PENDING_IMPORT: 'Pending passengers updated: {next}', PENDING_UPDATE: 'Updated from the pending list', PENDING_REVIEW: 'Agent in the pending list not taken over: {next}', GROUPS_CREATED: '{next} travel groups created', BACKUP_CREATED: 'Backup created', BACKUP_RESTORED: 'Backup restored',
+  SETUP: 'Database set up', USER_ADDED: 'User added', USER_CHANGED: 'User changed', SETTING_CHANGED: 'Setting changed', SHEET_EDIT: 'Edited directly in Google Sheets', UPDATE: 'Passenger updated', GROUP_UPDATE: 'Group updated', BOOKING_UPDATE: 'Booking updated' };
+function logText(l) {
+  var f = l.action === 'GROUP_MOVED' ? null : l.field, v = { prev: valueText(f, l.previousValue), next: valueText(f, l.newValue) };
+  if (l.action === 'GROUP_MOVED') v.next = groupName(l.newValue);
+  var imp = l.action === 'IMPORT' && /^(\d+) added, (\d+) changed/.exec(l.newValue); if (imp) return t('Imported: {a} new, {b} changed', { a: imp[1], b: imp[2] });
+  var s = t(ACTION_TEXT[l.action] || l.action, v);
+  if (['UPDATE', 'GROUP_UPDATE', 'BOOKING_UPDATE', 'IMPORT_UPDATE', 'PENDING_UPDATE', 'NAME_EDITED', 'ISSUE_FIXED', 'CORRECTION', 'AIRPORT_ALLOCATED', 'FARE_UPDATE', 'TASK_CHANGED', 'USER_CHANGED', 'SETTING_CHANGED', 'SHEET_EDIT'].indexOf(l.action) >= 0 && f) s += '. ' + fieldText(f) + ': ' + v.prev + ' ' + (S.lang === 'he' ? '←' : '→') + ' ' + v.next;
+  return s;
+}
+function logList(rows, withGroup) {
+  if (!rows.length) return h`<p class="muted">${t('Nothing here yet.')}</p>`;
+  return h`<ul class="log">${rows.map(function (l) {
+    var ag = X.agents.findIndex(function (a) { return a.name === l.userName; }), p = l.entity === 'Passengers' && one('Passengers', l.entityId);
+    return h`<li>${avatar(l.userName, ag < 0 ? 2 : Math.min(ag, 2))}<div><p><b>${l.userName}</b> <time datetime="${l.ts}">${fmtStamp(l.ts)}</time></p>
+      <p>${logText(l)}${p && l.action !== 'PASSENGER_ADDED' ? h` <span class="soft">${p.fullName}</span>` : ''}${withGroup && l.groupId && one('TravelGroups', l.groupId) ? h` <button type="button" class="linkish" data-act="group" data-id="${l.groupId}">${groupName(l.groupId)}</button>` : ''}</p>
+      ${l.action === 'COMMENT' ? h`<q>${l.newValue}</q>` : l.note ? h`<p class="small muted">${l.note}</p>` : ''}</div></li>`;
+  })}</ul>`;
+}
+</script>
