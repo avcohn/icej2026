@@ -1,0 +1,22 @@
+{
+  "name": "envision-2027-flight-operations",
+  "version": "2.1.0",
+  "private": true,
+  "description": "ICEJ ENVISION 2027 flight operations center for Amsalem Tours & Travel (Google Apps Script and Google Sheets)",
+  "license": "UNLICENSED",
+  "scripts": {
+    "build": "node tools/build.js",
+    "test": "node tests/run.js && node tests/translations.js && node tools/build.js --check",
+    "test:ui": "node tests/ui.js",
+    "start": "node tests/serve.js",
+    "push": "npm run build && clasp push",
+    "deploy": "clasp deploy"
+  },
+  "devDependencies": {
+    "fflate": "0.8.4",
+    "playwright": "1.63.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

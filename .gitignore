@@ -1,0 +1,35 @@
+# Passenger data never belongs in Git
+*.xlsx
+*.xls
+*.xlsm
+*.csv
+*.tsv
+*.ods
+data/
+exports/
+backups/
+passports/
+*.pdf
+*.jpg
+*.jpeg
+*.heic
+*.tif
+*.tiff
+
+# Credentials and personal configuration
+.clasp.json
+.clasprc.json
+creds.json
+credentials*.json
+client_secret*.json
+token*.json
+*.pem
+*.key
+.env
+.env.*
+
+# Tools
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
