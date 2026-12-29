@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>ICEJ ENVISION 2027</title>
+<!-- Public page. It holds no passenger data, names, dates or figures: only links. -->
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;min-height:100dvh;display:grid;grid-template-rows:1fr auto;font:17px/1.55 Inter,system-ui,-apple-system,"Segoe UI",Arial,sans-serif;color:#fff;background:#14304F}
+  main{align-self:center;padding:32px clamp(20px,7vw,96px);max-width:760px}
+  h1{font-size:clamp(32px,5.4vw,52px);line-height:1.06;letter-spacing:-.025em;margin:0 0 14px}
+  p{margin:0 0 26px;max-width:46ch;color:#D7E3EE}
+  a.go{display:inline-block;background:#fff;color:#14304F;font-weight:650;text-decoration:none;padding:13px 22px;border-radius:8px}
+  a.go:hover{background:#FFE9C4}
+  a:focus-visible{outline:3px solid #FFC46B;outline-offset:3px}
+  a.go[aria-disabled=true]{opacity:.6;pointer-events:none}
+  a.demo{color:#D7E3EE;margin-inline-start:18px}
+  small{padding:16px clamp(20px,7vw,96px);color:#A9BED2}
+</style>
+</head>
+<body>
+<main>
+  <h1>ICEJ ENVISION 2027</h1>
+  <p>Flight operations, Amsalem Tours &amp; Travel. For authorised staff. You sign in with your Google account.</p>
+  <a class="go" id="go" href="#" aria-disabled="true">Open the flight desk</a>
+  <a class="demo" href="demo.html">Demonstration with invented passengers</a>
+</main>
+<small>No passenger information is stored on this site.</small>
+<script>
+  // Paste the web app address between the quotes. It ends with /exec
+  var APP_URL = "";
+  if (/^https:\/\/script\.google\.com\/.+\/exec$/.test(APP_URL)) { var a = document.getElementById("go"); a.href = APP_URL; a.removeAttribute("aria-disabled"); }
+</script>
+</body>
+</html>
