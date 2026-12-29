@@ -1,0 +1,29 @@
+name: Tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: No passenger files in the repository
+        run: |
+          if git ls-files | grep -iE '\.(xlsx?|xlsm|csv|tsv|ods|pdf|jpe?g|heic|png|pem|key)$|(^|/)\.clasp\.json$|\.env$'; then
+            echo "Remove these files. Passenger lists, photos and credentials do not belong in Git."; exit 1
+          fi
+      - run: npm ci
+      - run: npm test
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:ui
+      - name: The same browser test on the three files for copy and paste
+        run: npm run test:ui
+        env:
+          SRC: install
